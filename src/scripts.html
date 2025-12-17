@@ -1,0 +1,3989 @@
+<script>
+  /**
+   * 天達堂排班管理系統 - 前端腳本
+   */
+
+  // ============================================
+  // 全域變數
+  // ============================================
+  let currentYear = new Date().getFullYear();
+  let currentMonth = new Date().getMonth() + 1;
+  let calendarYear = currentYear;
+  let calendarMonth = currentMonth;
+  let categoryChartInstance = null;
+
+  // ============================================
+  // 初始化
+  // ============================================
+  document.addEventListener('DOMContentLoaded', function () {
+    // 設定預設年月
+    document.getElementById('dashboardYear').value = currentYear;
+    document.getElementById('dashboardMonth').value = currentMonth;
+    document.getElementById('scheduleYear').value = currentYear;
+    document.getElementById('scheduleMonth').value = currentMonth;
+
+    // 綁定導航事件
+    document.querySelectorAll('.nav-item').forEach(item => {
+      item.addEventListener('click', function (e) {
+        e.preventDefault();
+        const page = this.dataset.page;
+        showPage(page);
+      });
+    });
+
+    // 綁定換班頁籤
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', function () {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        this.classList.add('active');
+        loadSwapContent(this.dataset.tab);
+      });
+    });
+
+    // 綁定搜尋
+    document.getElementById('userSearch').addEventListener('input', filterUsers);
+    document.getElementById('userFilter').addEventListener('change', filterUsers);
+
+    // 載入儀表板
+    loadDashboard();
+  });
+
+  // ============================================
+  // 頁面切換
+  // ============================================
+  function showPage(pageName) {
+    // 隱藏所有頁面
+    document.querySelectorAll('.page').forEach(page => {
+      page.classList.remove('active');
+    });
+
+    // 顯示目標頁面
+    document.getElementById('page-' + pageName).classList.add('active');
+
+    // 更新導航狀態
+    document.querySelectorAll('.nav-item').forEach(item => {
+      item.classList.remove('active');
+      if (item.dataset.page === pageName) {
+        item.classList.add('active');
+      }
+    });
+
+    // Add fade-in animation
+    const target = document.getElementById('page-' + pageName);
+    if (target) {
+      target.style.opacity = '0';
+      target.style.transform = 'translateY(10px)';
+      setTimeout(() => {
+        target.style.transition = 'opacity 0.3s ease, transform 0.3s ease';
+        target.style.opacity = '1';
+        target.style.transform = 'translateY(0)';
+      }, 10);
+    }
+
+    // 載入頁面資料
+    switch (pageName) {
+      case 'dashboard':
+        loadDashboard();
+        break;
+      case 'calendar':
+        loadCalendar();
+        break;
+      case 'users':
+        loadUsers();
+        break;
+      case 'scheduling':
+        loadSchedule();
+        break;
+      case 'swap':
+        loadSwapContent('marketplace');
+        break;
+      case 'settings':
+        loadSettings();
+        break;
+      case 'import':
+        // 匯入頁面不需要額外載入
+        break;
+    }
+  }
+
+  /**
+   * 導航到指定頁面（別名函數）
+   */
+  function navigateTo(pageName) {
+    showPage(pageName);
+  }
+
+  // ============================================
+  // API 呼叫
+  // ============================================
+  function callApi(action, data = {}) {
+    return new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(reject)
+        .doPost({
+          postData: {
+            contents: JSON.stringify({ action, ...data })
+          }
+        });
+    });
+  }
+
+  // 簡化的 API 呼叫（直接呼叫後端函數）
+  function apiCall(functionName, ...args) {
+    return new Promise((resolve, reject) => {
+      showLoading();
+      google.script.run
+        .withSuccessHandler(result => {
+          hideLoading();
+          resolve(result);
+        })
+        .withFailureHandler(error => {
+          hideLoading();
+          showToast('錯誤: ' + error.message, 'error');
+          reject(error);
+        })
+      [functionName](...args);
+    });
+  }
+
+  // ============================================
+  // 儀表板
+  // ============================================
+  async function loadDashboard() {
+    const year = parseInt(document.getElementById('dashboardYear').value);
+    const month = parseInt(document.getElementById('dashboardMonth').value);
+
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .getDashboardData(year, month);
+      });
+
+      if (result && result.success) {
+        renderDashboard(result.data);
+      } else {
+        showToast('載入失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('載入失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+
+  function renderDashboard(data) {
+    // 總覽
+    document.getElementById('totalEvents').textContent = data.overview.totalEvents;
+    document.getElementById('totalAssignments').textContent = data.overview.totalAssignments;
+    document.getElementById('completionRate').textContent = data.overview.completionRate + '%';
+    document.getElementById('pendingConfirm').textContent = data.confirmationStats.pending;
+
+    document.getElementById('pendingConfirm').textContent = data.confirmationStats.pending;
+
+    // 類別進度 (Chart)
+    renderCategoryChart(data.categoryProgress);
+
+    // 缺口警示
+    const shortageHtml = data.shortages.length > 0
+      ? data.shortages.map(s => `
+        <div class="shortage-item ${s.severity === 'critical' ? '' : 'warning'}">
+          <div class="shortage-info">
+            <span class="shortage-date">${s.date}</span>
+            <span class="shortage-event">${s.eventName}</span>
+          </div>
+          <span class="shortage-detail">${s.message}</span>
+        </div>
+      `).join('')
+      : '<p class="text-muted">太棒了！目前沒有人力缺口</p>';
+    document.getElementById('shortageList').innerHTML = shortageHtml;
+
+    // 即將到來活動
+    const upcomingHtml = data.upcomingEvents.length > 0
+      ? data.upcomingEvents.map(e => {
+        const date = new Date(e.date);
+        const statusClass = e.status === 'ready' ? 'ready' :
+          e.status === 'partial' ? 'partial' : 'empty';
+        const statusText = e.status === 'ready' ? '人員齊全' :
+          e.status === 'partial' ? '尚缺人' : '未排班';
+        return `
+          <div class="upcoming-item">
+            <div class="upcoming-date">
+              <span class="upcoming-day">${date.getDate()}</span>
+              <span class="upcoming-month">${date.getMonth() + 1}月</span>
+            </div>
+            <div class="upcoming-info">
+              <div class="upcoming-name">${e.name}</div>
+              <div class="upcoming-days">${e.daysUntil === 0 ? '今天' : e.daysUntil + ' 天後'}</div>
+            </div>
+            <div class="upcoming-status">
+              <span>${e.assigned}/${e.required} 人</span>
+              <span class="status-badge ${statusClass}">${statusText}</span>
+            </div>
+          </div>
+        `;
+      }).join('')
+      : '<p class="text-muted">本月沒有即將到來的活動</p>';
+    document.getElementById('upcomingList').innerHTML = upcomingHtml;
+  }
+
+  function renderCategoryChart(categoryData) {
+    const ctx = document.getElementById('categoryChart').getContext('2d');
+
+    if (categoryChartInstance) {
+      categoryChartInstance.destroy();
+    }
+
+    const labels = Object.keys(categoryData);
+    const assignedData = labels.map(k => categoryData[k].assigned);
+    const requiredData = labels.map(k => categoryData[k].required);
+
+    categoryChartInstance = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: labels,
+        datasets: [
+          {
+            label: '已排班',
+            data: assignedData,
+            backgroundColor: '#10B981',
+            borderRadius: 4,
+            maxBarThickness: 32
+          },
+          {
+            label: '需求人數',
+            data: requiredData,
+            backgroundColor: '#E5E7EB',
+            borderRadius: 4,
+            maxBarThickness: 32
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { position: 'bottom' },
+          tooltip: {
+            mode: 'index',
+            intersect: false,
+          }
+        },
+        scales: {
+          y: {
+            beginAtZero: true,
+            grid: { borderDash: [2, 4] }
+          },
+          x: {
+            grid: { display: false }
+          }
+        },
+        animation: {
+          duration: 1000,
+          easing: 'easeOutQuart'
+        }
+      }
+    });
+  }
+
+  // ============================================
+  // 行事曆
+  // ============================================
+  async function loadCalendar() {
+    initCalendarSelects();
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .getEventsByMonth(calendarYear, calendarMonth);
+      });
+
+      if (result && result.success) {
+        // 快取活動資料
+        calendarState.events = result.data;
+
+        // 套用篩選並渲染
+        const filtered = getFilteredEvents();
+        if (calendarState.currentView === 'calendar') {
+          renderCalendar(filtered);
+        } else {
+          renderListView(filtered);
+        }
+      }
+    } catch (e) {
+      showToast('載入失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  function getEventsByMonth(year, month) {
+    return EventService.getByMonth(year, month);
+  }
+
+  // 行事曆篩選狀態
+  const calendarState = {
+    currentView: 'calendar', // 'calendar' or 'list'
+    typeFilter: 'all',       // 'all' or 1-5
+    regionFilter: '',        // '' or region name
+    events: [],              // 快取的活動資料
+    sortField: 'date',       // 列表排序欄位
+    sortDir: 'asc'           // 排序方向
+  };
+
+  /**
+   * 初始化行事曆下拉選單
+   */
+  function initCalendarSelects() {
+    const yearSelect = document.getElementById('calendarYear');
+    const monthSelect = document.getElementById('calendarMonth');
+    if (yearSelect) yearSelect.value = calendarYear;
+    if (monthSelect) monthSelect.value = calendarMonth;
+  }
+
+  /**
+   * 下拉選單變更時觸發
+   */
+  function onCalendarDateChange() {
+    calendarYear = parseInt(document.getElementById('calendarYear').value);
+    calendarMonth = parseInt(document.getElementById('calendarMonth').value);
+    loadCalendar();
+  }
+
+  /**
+   * 跳到今天
+   */
+  function goToToday() {
+    calendarYear = new Date().getFullYear();
+    calendarMonth = new Date().getMonth() + 1;
+    initCalendarSelects();
+    loadCalendar();
+  }
+
+  function prevMonth() {
+    calendarMonth--;
+    if (calendarMonth < 1) {
+      calendarMonth = 12;
+      calendarYear--;
+    }
+    initCalendarSelects();
+    loadCalendar();
+  }
+
+  function nextMonth() {
+    calendarMonth++;
+    if (calendarMonth > 12) {
+      calendarMonth = 1;
+      calendarYear++;
+    }
+    initCalendarSelects();
+    loadCalendar();
+  }
+
+  /**
+   * 切換視圖
+   */
+  function switchCalendarView(view) {
+    calendarState.currentView = view;
+
+    // 更新按鈕狀態
+    document.querySelectorAll('.view-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.view === view);
+    });
+
+    // 切換視圖顯示
+    document.getElementById('calendarView').style.display = view === 'calendar' ? 'block' : 'none';
+    document.getElementById('listView').style.display = view === 'list' ? 'block' : 'none';
+
+    // 重新渲染
+    if (view === 'list') {
+      renderListView(getFilteredEvents());
+    }
+  }
+
+  /**
+   * 依類型篩選
+   */
+  function filterByType(type) {
+    calendarState.typeFilter = type;
+
+    // 更新 chip 狀態
+    document.querySelectorAll('#typeFilterChips .chip').forEach(chip => {
+      chip.classList.toggle('active', chip.dataset.type == type);
+    });
+
+    applyFilters();
+  }
+
+  /**
+   * 依區域篩選
+   */
+  function filterByRegion() {
+    calendarState.regionFilter = document.getElementById('calendarRegionFilter').value;
+    applyFilters();
+  }
+
+  /**
+   * 取得篩選後的活動
+   */
+  function getFilteredEvents() {
+    let events = [...calendarState.events];
+
+    // 類型篩選
+    if (calendarState.typeFilter !== 'all') {
+      events = events.filter(e => e.priority == calendarState.typeFilter);
+    }
+
+    // 區域篩選（需要活動有區域資訊，目前先跳過）
+    // if (calendarState.regionFilter) {
+    //   events = events.filter(e => e.region === calendarState.regionFilter);
+    // }
+
+    return events;
+  }
+
+  /**
+   * 套用篩選並重新渲染
+   */
+  function applyFilters() {
+    const filtered = getFilteredEvents();
+
+    if (calendarState.currentView === 'calendar') {
+      renderCalendar(filtered);
+    } else {
+      renderListView(filtered);
+    }
+  }
+
+  /**
+   * 渲染月曆視圖
+   */
+  function renderCalendar(events) {
+    const firstDay = new Date(calendarYear, calendarMonth - 1, 1);
+    const lastDay = new Date(calendarYear, calendarMonth, 0);
+    const startDay = firstDay.getDay();
+    const totalDays = lastDay.getDate();
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    let html = '';
+
+    // 上個月的日期
+    const prevMonthLast = new Date(calendarYear, calendarMonth - 1, 0);
+    for (let i = startDay - 1; i >= 0; i--) {
+      const day = prevMonthLast.getDate() - i;
+      html += `<div class="calendar-cell other-month"><span class="calendar-date">${day}</span></div>`;
+    }
+
+    // 本月日期
+    for (let day = 1; day <= totalDays; day++) {
+      const dateStr = `${calendarYear}-${String(calendarMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const cellDate = new Date(calendarYear, calendarMonth - 1, day);
+      const isToday = cellDate.getTime() === today.getTime();
+
+      const dayEvents = events.filter(e => e.date === dateStr || e.date.startsWith(dateStr));
+
+      let eventsHtml = '';
+      dayEvents.forEach(e => {
+        const typeClass = e.priority === 1 ? 'kitchen' :
+          e.priority === 2 ? 'duty' :
+            e.priority === 3 ? 'service' :
+              e.priority === 4 ? 'ritual' : 'misc';
+
+        // 顯示排班狀態指示
+        const progressHtml = e.assignmentCount !== undefined
+          ? `<span class="assignment-progress ${e.assignmentCount > 0 ? 'partial' : 'empty'}">${e.assignmentCount}</span>`
+          : '';
+
+        eventsHtml += `<div class="calendar-event ${typeClass}" onclick="event.stopPropagation(); showEventDetail('${e.eventId}')">${e.name}${progressHtml}</div>`;
+      });
+
+      html += `
+      <div class="calendar-cell ${isToday ? 'today' : ''}" onclick="showDateDetail('${dateStr}')">
+        <span class="calendar-date">${day}</span>
+        <div class="calendar-events">${eventsHtml}</div>
+      </div>
+    `;
+    }
+
+    // 下個月的日期
+    const remainingCells = 42 - (startDay + totalDays);
+    for (let i = 1; i <= remainingCells; i++) {
+      html += `<div class="calendar-cell other-month"><span class="calendar-date">${i}</span></div>`;
+    }
+
+    document.getElementById('calendarBody').innerHTML = html;
+  }
+
+  /**
+   * 渲染列表視圖
+   */
+  function renderListView(events) {
+    // 排序
+    const sorted = [...events].sort((a, b) => {
+      let valA = a[calendarState.sortField];
+      let valB = b[calendarState.sortField];
+
+      if (calendarState.sortField === 'date') {
+        valA = new Date(valA);
+        valB = new Date(valB);
+      }
+
+      if (valA < valB) return calendarState.sortDir === 'asc' ? -1 : 1;
+      if (valA > valB) return calendarState.sortDir === 'asc' ? 1 : -1;
+      return 0;
+    });
+
+    const typeMap = {
+      1: { name: '廚務', class: 'kitchen' },
+      2: { name: '輪值', class: 'duty' },
+      3: { name: '服務', class: 'service' },
+      4: { name: '禮節', class: 'ritual' },
+      5: { name: '其他', class: 'misc' }
+    };
+
+    const html = sorted.length > 0
+      ? sorted.map(e => {
+        const typeInfo = typeMap[e.priority] || { name: '其他', class: 'misc' };
+        const count = e.assignmentCount || 0;
+        const statusClass = count >= 3 ? 'ready' : count > 0 ? 'partial' : 'empty';
+        const statusText = count >= 3 ? '已排班' : count > 0 ? '進行中' : '未排班';
+
+        return `
+            <tr>
+              <td>${e.date}</td>
+              <td><strong>${e.name}</strong></td>
+              <td><span class="event-type-badge ${typeInfo.class}">${typeInfo.name}</span></td>
+              <td><span class="status-badge ${statusClass}">${statusText}</span></td>
+              <td>${count} 人</td>
+              <td>
+                <button class="btn btn-secondary" onclick="showEventDetail('${e.eventId}')">檢視</button>
+                <button class="btn btn-secondary" onclick="showEditEventModal('${e.eventId}')">編輯</button>
+              </td>
+            </tr>
+          `;
+      }).join('')
+      : '<tr><td colspan="6" class="text-muted" style="text-align: center; padding: 2rem;">本月沒有活動</td></tr>';
+
+    document.getElementById('listViewBody').innerHTML = html;
+  }
+
+  /**
+   * 列表排序
+   */
+  function sortListView(field) {
+    if (calendarState.sortField === field) {
+      calendarState.sortDir = calendarState.sortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      calendarState.sortField = field;
+      calendarState.sortDir = 'asc';
+    }
+    renderListView(getFilteredEvents());
+  }
+
+  function showAddEventModal() {
+    const html = `
+    <form id="eventForm">
+      <div class="form-group">
+        <label>活動名稱 *</label>
+        <input type="text" id="eventName" class="form-input" required>
+      </div>
+      <div class="form-group">
+        <label>活動日期 *</label>
+        <input type="date" id="eventDate" class="form-input" required>
+      </div>
+      <div class="form-group">
+        <label>結束日期</label>
+        <input type="date" id="eventEndDate" class="form-input">
+      </div>
+      <div class="form-group">
+        <label>活動類型</label>
+        <select id="eventType" class="form-select">
+          <option value="1">廚務</option>
+          <option value="2">輪值</option>
+          <option value="3">服務</option>
+          <option value="4">禮節</option>
+          <option value="5">其他</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>農曆日期（選填）</label>
+        <input type="text" id="eventLunarDate" class="form-input" placeholder="例：正月初一">
+      </div>
+      <div class="form-group">
+        <label>備註</label>
+        <textarea id="eventNotes" class="form-input" rows="3"></textarea>
+      </div>
+    </form>
+  `;
+
+    showModal('新增活動', html, [
+      { text: '取消', class: 'btn-secondary', action: closeModal },
+      { text: '儲存', class: 'btn-primary', action: saveEvent }
+    ]);
+  }
+
+  async function saveEvent() {
+    const event = {
+      name: document.getElementById('eventName').value,
+      date: document.getElementById('eventDate').value,
+      endDate: document.getElementById('eventEndDate').value || null,
+      priority: parseInt(document.getElementById('eventType').value),
+      lunarDate: document.getElementById('eventLunarDate').value || '',
+      notes: document.getElementById('eventNotes').value || ''
+    };
+
+    if (!event.name || !event.date) {
+      showToast('請填寫必填欄位', 'error');
+      return;
+    }
+
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .createEvent(event);
+      });
+
+      if (result && result.success) {
+        showToast('活動已新增', 'success');
+        closeModal();
+        loadCalendar();
+      } else {
+        showToast('新增失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('新增失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  function createEvent(event) {
+    return EventService.create(event);
+  }
+
+  /**
+   * 顯示活動詳情 Modal
+   * @param {string} eventId - 活動 ID
+   */
+  async function showEventDetail(eventId) {
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .getEventDetail(eventId);
+      });
+
+      if (result && result.success) {
+        renderEventDetailModal(result.data);
+      } else {
+        showToast('載入失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('載入失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  /**
+   * 渲染活動詳情 Modal
+   * @param {Object} data - { event, assignments, assignmentCount }
+   */
+  function renderEventDetailModal(data) {
+    const event = data.event;
+    const assignments = data.assignments || [];
+
+    // 活動類型對應
+    const typeMap = {
+      1: { name: '廚務', class: 'kitchen' },
+      2: { name: '輪值', class: 'duty' },
+      3: { name: '服務', class: 'service' },
+      4: { name: '禮節', class: 'ritual' },
+      5: { name: '其他', class: 'misc' }
+    };
+    const typeInfo = typeMap[event.priority] || { name: event.type || '未知', class: 'misc' };
+
+    // 狀態對應
+    const statusMap = {
+      '已確認': { class: 'ready', icon: '✅' },
+      '待確認': { class: 'partial', icon: '⏳' },
+      '待換班': { class: 'warning', icon: '🔄' }
+    };
+
+    // 排班表格
+    let assignmentTable = '';
+    if (assignments.length > 0) {
+      const rows = assignments.map(a => {
+        const statusInfo = statusMap[a.status] || { class: '', icon: '' };
+        const genderText = a.userGender === 'M' ? '乾' : a.userGender === 'F' ? '坤' : '';
+        const rolesText = Array.isArray(a.roles) ? a.roles.join(', ') : (a.role || '-');
+        return `
+          <tr>
+            <td><strong>${a.userName}</strong> <span class="text-muted">${genderText}</span></td>
+            <td>${rolesText}</td>
+            <td>${a.workType || '-'}</td>
+            <td><span class="status-badge ${statusInfo.class}">${statusInfo.icon} ${a.status}</span></td>
+          </tr>
+        `;
+      }).join('');
+
+      assignmentTable = `
+        <table class="data-table event-detail-table">
+          <thead>
+            <tr>
+              <th>姓名</th>
+              <th>職務</th>
+              <th>工作類型</th>
+              <th>狀態</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      `;
+    } else {
+      assignmentTable = '<p class="text-muted" style="text-align: center; padding: 24px;">尚無排班人員</p>';
+    }
+
+    // Modal 內容
+    const html = `
+      <div class="event-detail">
+        <div class="event-detail-header">
+          <span class="event-type-badge ${typeInfo.class}">${typeInfo.name}</span>
+          <h3 class="event-detail-title">${event.name}</h3>
+        </div>
+        
+        <div class="event-detail-info">
+          <div class="event-info-row">
+            <span class="event-info-icon">📅</span>
+            <span class="event-info-label">日期</span>
+            <span class="event-info-value">${event.date}${event.endDate && event.endDate !== event.date ? ' ~ ' + event.endDate : ''}</span>
+          </div>
+          ${event.lunarDate ? `
+          <div class="event-info-row">
+            <span class="event-info-icon">🌙</span>
+            <span class="event-info-label">農曆</span>
+            <span class="event-info-value">${event.lunarDate}</span>
+          </div>
+          ` : ''}
+          <div class="event-info-row">
+            <span class="event-info-icon">🏛️</span>
+            <span class="event-info-label">班別</span>
+            <span class="event-info-value">${getVenueName(event.shiftConfigId) || '<span class="text-muted">未設定</span>'}</span>
+          </div>
+          ${event.notes ? `
+          <div class="event-info-row">
+            <span class="event-info-icon">📝</span>
+            <span class="event-info-label">備註</span>
+            <span class="event-info-value">${event.notes}</span>
+          </div>
+          ` : ''}
+        </div>
+
+        <div class="event-detail-section">
+          <div class="event-section-header">
+            <h4>👥 排班人員</h4>
+            <span class="assignment-count">${assignments.length} 人</span>
+          </div>
+          <div class="event-assignment-list">
+            ${assignmentTable}
+          </div>
+        </div>
+      </div>
+    `;
+
+    // 顯示 Modal
+    document.getElementById('modalTitle').textContent = '活動詳情';
+    document.getElementById('modalBody').innerHTML = html;
+
+    // 按鈕區
+    const footerHtml = `
+      <button class="btn btn-secondary" onclick="closeModal()">關閉</button>
+      <button class="btn btn-primary" onclick="showEditEventModal('${event.eventId}')">✏️ 編輯活動</button>
+    `;
+    document.getElementById('modalFooter').innerHTML = footerHtml;
+
+    document.getElementById('modal').classList.add('active');
+  }
+
+  /**
+   * 顯示日期詳情（點擊日期格子時）
+   * @param {string} dateStr - YYYY-MM-DD 格式日期
+   */
+  function showDateDetail(dateStr) {
+    // 暫時只顯示 Toast，未來可擴展為顯示該日所有活動
+    // showToast('查看日期: ' + dateStr);
+  }
+
+  /**
+   * 顯示編輯活動 Modal
+   * @param {string} eventId - 活動 ID
+   */
+  async function showEditEventModal(eventId) {
+    showLoading();
+
+    try {
+      // 先取得活動詳情
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .getEventDetail(eventId);
+      });
+
+      if (result && result.success) {
+        renderEditEventModal(result.data.event);
+      } else {
+        showToast('載入失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('載入失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  /**
+   * 渲染編輯活動 Modal
+   * @param {Object} event - 活動資料
+   */
+  function renderEditEventModal(event) {
+    const html = `
+    <form id="editEventForm">
+      <input type="hidden" id="editEventId" value="${event.eventId}">
+      <div class="form-group">
+        <label>活動名稱 *</label>
+        <input type="text" id="editEventName" class="form-input" value="${event.name || ''}" required>
+      </div>
+      <div class="form-group">
+        <label>活動日期 *</label>
+        <input type="date" id="editEventDate" class="form-input" value="${event.date || ''}" required>
+      </div>
+      <div class="form-group">
+        <label>結束日期</label>
+        <input type="date" id="editEventEndDate" class="form-input" value="${event.endDate || ''}">
+      </div>
+      <div class="form-group">
+        <label>活動類型</label>
+        <select id="editEventType" class="form-select">
+          <option value="1" ${event.priority == 1 ? 'selected' : ''}>廚務</option>
+          <option value="2" ${event.priority == 2 ? 'selected' : ''}>輪值</option>
+          <option value="3" ${event.priority == 3 ? 'selected' : ''}>服務</option>
+          <option value="4" ${event.priority == 4 ? 'selected' : ''}>禮節</option>
+          <option value="5" ${event.priority == 5 ? 'selected' : ''}>其他</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>農曆日期（選填）</label>
+        <input type="text" id="editEventLunarDate" class="form-input" value="${event.lunarDate || ''}" placeholder="例：正月初一">
+      </div>
+      <div class="form-group">
+        <label>班別</label>
+        <select id="editEventVenue" class="form-select">
+          ${getVenueOptionsHtml(event.shiftConfigId || '')}
+        </select>
+      </div>
+      <div class="form-group">
+        <label>備註</label>
+        <textarea id="editEventNotes" class="form-input" rows="3">${event.notes || ''}</textarea>
+      </div>
+    </form>
+    `;
+
+    // 顯示 Modal
+    document.getElementById('modalTitle').textContent = '編輯活動';
+    document.getElementById('modalBody').innerHTML = html;
+
+    // 按鈕區
+    const footerHtml = `
+      <button class="btn btn-danger" onclick="confirmDeleteEvent('${event.eventId}')">🗑️ 刪除</button>
+      <div style="flex: 1;"></div>
+      <button class="btn btn-secondary" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" onclick="saveEditEvent()">💾 儲存</button>
+    `;
+    document.getElementById('modalFooter').innerHTML = footerHtml;
+    document.getElementById('modalFooter').style.display = 'flex';
+
+    document.getElementById('modal').classList.add('active');
+  }
+
+  /**
+   * 儲存編輯的活動
+   */
+  async function saveEditEvent() {
+    const eventId = document.getElementById('editEventId').value;
+    const event = {
+      name: document.getElementById('editEventName').value,
+      date: document.getElementById('editEventDate').value,
+      endDate: document.getElementById('editEventEndDate').value || null,
+      priority: parseInt(document.getElementById('editEventType').value),
+      lunarDate: document.getElementById('editEventLunarDate').value || '',
+      shiftConfigId: document.getElementById('editEventVenue').value || '',
+      notes: document.getElementById('editEventNotes').value || ''
+    };
+
+    if (!event.name || !event.date) {
+      showToast('請填寫必填欄位', 'error');
+      return;
+    }
+
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .updateEvent(eventId, event);
+      });
+
+      if (result && result.success) {
+        showToast('活動已更新', 'success');
+        closeModal();
+        loadCalendar();
+      } else {
+        showToast('更新失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('更新失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  /**
+   * 確認刪除活動
+   * @param {string} eventId - 活動 ID
+   */
+  function confirmDeleteEvent(eventId) {
+    const confirmHtml = `
+      <div style="text-align: center; padding: 1rem;">
+        <div style="font-size: 3rem; margin-bottom: 1rem;">⚠️</div>
+        <h3 style="margin-bottom: 0.5rem;">確定要刪除此活動嗎？</h3>
+        <p class="text-muted">此操作無法復原，相關的排班資料也可能受到影響。</p>
+      </div>
+    `;
+
+    document.getElementById('modalTitle').textContent = '確認刪除';
+    document.getElementById('modalBody').innerHTML = confirmHtml;
+
+    const footerHtml = `
+      <button class="btn btn-secondary" onclick="showEditEventModal('${eventId}')">取消</button>
+      <button class="btn btn-danger" onclick="executeDeleteEvent('${eventId}')">確定刪除</button>
+    `;
+    document.getElementById('modalFooter').innerHTML = footerHtml;
+  }
+
+  /**
+   * 執行刪除活動
+   * @param {string} eventId - 活動 ID
+   */
+  async function executeDeleteEvent(eventId) {
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .deleteEvent(eventId);
+      });
+
+      if (result && result.success) {
+        showToast('活動已刪除', 'success');
+        closeModal();
+        loadCalendar();
+      } else {
+        showToast('刪除失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('刪除失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  // ============================================
+  // 人員管理
+  // ============================================
+  async function loadUsers() {
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .getUsers();
+      });
+
+      if (result && result.success) {
+        renderUsers(result.data);
+      }
+    } catch (e) {
+      showToast('載入失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  function getUsers() {
+    return UserService.getAll();
+  }
+
+  function renderUsers(users) {
+    const html = users.map(u => `
+    <tr data-name="${u.name}" data-region="${u.region}">
+      <td><strong>${u.name}</strong></td>
+      <td>${u.gender === 'M' ? '乾道' : '坤道'}</td>
+      <td>${u.region || '-'}</td>
+      <td>${(u.skills || []).join(', ') || '-'}</td>
+      <td>
+        <span class="status-badge ${u.status === '在職' ? 'ready' : 'partial'}">
+          ${u.status}
+        </span>
+      </td>
+      <td>
+        <button class="btn btn-secondary" onclick="editUser('${u.userId}')">編輯</button>
+      </td>
+    </tr>
+  `).join('');
+
+    document.getElementById('userTableBody').innerHTML = html || '<tr><td colspan="6" class="text-muted">尚無人員資料</td></tr>';
+  }
+
+  function filterUsers() {
+    const search = document.getElementById('userSearch').value.toLowerCase();
+    const region = document.getElementById('userFilter').value;
+
+    document.querySelectorAll('#userTableBody tr').forEach(row => {
+      const name = row.dataset.name?.toLowerCase() || '';
+      const rowRegion = row.dataset.region || '';
+
+      const matchSearch = name.includes(search);
+      const matchRegion = !region || rowRegion === region;
+
+      row.style.display = matchSearch && matchRegion ? '' : 'none';
+    });
+  }
+
+  // ============================================
+  // 分組管理
+  // ============================================
+
+  let groupsData = [];  // 快取分組資料
+  let usersCache = [];  // 快取人員資料
+
+  /**
+   * 切換人員/分組頁籤
+   */
+  function switchUserTab(tab) {
+    // 更新按鈕狀態
+    document.querySelectorAll('#page-users .view-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.tab === tab);
+    });
+
+    // 切換顯示
+    document.getElementById('userListTab').style.display = tab === 'users' ? 'block' : 'none';
+    document.getElementById('groupListTab').style.display = tab === 'groups' ? 'block' : 'none';
+
+    // 載入資料
+    if (tab === 'groups') {
+      loadGroups();
+    }
+  }
+
+  /**
+   * 載入分組資料
+   */
+  async function loadGroups() {
+    showLoading();
+
+    try {
+      // 同時載入分組和人員資料
+      const [groupsResult, usersResult] = await Promise.all([
+        new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .getGroups();
+        }),
+        new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .getUsers();
+        })
+      ]);
+
+      if (groupsResult && groupsResult.success) {
+        groupsData = groupsResult.data;
+      }
+      if (usersResult && usersResult.success) {
+        usersCache = usersResult.data;
+      }
+
+      renderGroups();
+    } catch (e) {
+      showToast('載入失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  /**
+   * 渲染分組卡片
+   */
+  function renderGroups() {
+    const filter = document.getElementById('groupTypeFilter')?.value || '';
+
+    // 建立人員 ID -> 姓名對照表
+    const userMap = {};
+    usersCache.forEach(u => { userMap[u.userId] = u; });
+
+    let filtered = groupsData;
+    if (filter) {
+      filtered = groupsData.filter(g => (g['組別名稱'] || '').includes(filter));
+    }
+
+    if (filtered.length === 0) {
+      document.getElementById('groupsGrid').innerHTML = `
+        <div style="grid-column: 1/-1; text-align: center; padding: 3rem; color: var(--text-secondary);">
+          尚無分組資料
+        </div>
+      `;
+      return;
+    }
+
+    const html = filtered.map(g => {
+      const memberIds = Array.isArray(g['成員IDs']) ? g['成員IDs'] : [];
+      const memberCount = memberIds.length;
+
+      // 判斷類型顏色
+      const name = g['組別名稱'] || '';
+      let typeClass = '';
+      if (name.includes('廚務') || name.includes('廚')) typeClass = 'kitchen';
+      else if (name.includes('服務')) typeClass = 'service';
+      else if (name.includes('輪值')) typeClass = 'duty';
+
+      // 成員標籤（最多顯示 8 個）
+      const displayMembers = memberIds.slice(0, 8);
+      const membersHtml = displayMembers.map(id => {
+        const user = userMap[id];
+        if (user) {
+          const genderIcon = user.gender === 'M' ? '👨' : '👩';
+          return `<span class="member-tag">${genderIcon} ${user.name}</span>`;
+        }
+        return `<span class="member-tag">?</span>`;
+      }).join('');
+
+      const moreText = memberIds.length > 8 ? `<span class="member-tag">+${memberIds.length - 8} 人</span>` : '';
+
+      return `
+        <div class="group-card">
+          <div class="group-card-header ${typeClass}">
+            <span class="group-card-title">${g['組別名稱']}</span>
+            <span class="group-card-count">${memberCount} 人</span>
+          </div>
+          <div class="group-card-body">
+            <div class="group-members">
+              ${membersHtml}
+              ${moreText}
+            </div>
+            ${g['說明'] ? `<p class="text-muted" style="font-size: 0.85rem;">${g['說明']}</p>` : ''}
+            <div class="group-card-actions">
+              <button class="btn btn-secondary" onclick="showEditGroupModal('${g.GroupID}')">編輯</button>
+              <button class="btn btn-danger" onclick="confirmDeleteGroup('${g.GroupID}')">刪除</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    document.getElementById('groupsGrid').innerHTML = html;
+  }
+
+  /**
+   * 篩選分組
+   */
+  function filterGroups() {
+    renderGroups();
+  }
+
+  /**
+   * 顯示新增分組 Modal
+   */
+  function showAddGroupModal() {
+    const usersOptions = usersCache.map(u =>
+      `<option value="${u.userId}">${u.name} (${u.gender === 'M' ? '乾' : '坤'})</option>`
+    ).join('');
+
+    const html = `
+      <form id="groupForm">
+        <div class="form-group">
+          <label>組別名稱 *</label>
+          <input type="text" id="groupName" class="form-input" placeholder="例：廚務1組" required>
+        </div>
+        <div class="form-group">
+          <label>區域</label>
+          <select id="groupRegion" class="form-select">
+            <option value="">請選擇</option>
+            <option value="內湖">內湖</option>
+            <option value="三重">三重</option>
+            <option value="瑞芳">瑞芳</option>
+            <option value="松山">松山</option>
+            <option value="基隆">基隆</option>
+            <option value="新莊">新莊</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>成員（按住 Ctrl/Cmd 可多選）</label>
+          <select id="groupMembers" class="form-select" multiple style="height: 200px;">
+            ${usersOptions}
+          </select>
+        </div>
+        <div class="form-group">
+          <label>說明</label>
+          <textarea id="groupDescription" class="form-input" rows="2"></textarea>
+        </div>
+      </form>
+    `;
+
+    showModal('新增分組', html, [
+      { text: '取消', class: 'btn-secondary', action: closeModal },
+      { text: '儲存', class: 'btn-primary', action: saveGroup }
+    ]);
+  }
+
+  /**
+   * 儲存新分組
+   */
+  async function saveGroup() {
+    const name = document.getElementById('groupName').value;
+    if (!name) {
+      showToast('請輸入組別名稱', 'error');
+      return;
+    }
+
+    const memberSelect = document.getElementById('groupMembers');
+    const memberIds = Array.from(memberSelect.selectedOptions).map(o => o.value);
+
+    const group = {
+      name: name,
+      region: document.getElementById('groupRegion').value,
+      memberIds: memberIds,
+      description: document.getElementById('groupDescription').value
+    };
+
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .createGroup(group);
+      });
+
+      if (result && result.success) {
+        showToast('分組已新增', 'success');
+        closeModal();
+        loadGroups();
+      } else {
+        showToast('新增失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('新增失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  /**
+   * 顯示編輯分組 Modal
+   */
+  async function showEditGroupModal(groupId) {
+    const group = groupsData.find(g => g.GroupID === groupId);
+    if (!group) {
+      showToast('找不到分組', 'error');
+      return;
+    }
+
+    const memberIds = Array.isArray(group['成員IDs']) ? group['成員IDs'] : [];
+
+    const usersOptions = usersCache.map(u => {
+      const selected = memberIds.includes(u.userId) ? 'selected' : '';
+      return `<option value="${u.userId}" ${selected}>${u.name} (${u.gender === 'M' ? '乾' : '坤'})</option>`;
+    }).join('');
+
+    const html = `
+      <form id="editGroupForm">
+        <input type="hidden" id="editGroupId" value="${groupId}">
+        <div class="form-group">
+          <label>組別名稱 *</label>
+          <input type="text" id="editGroupName" class="form-input" value="${group['組別名稱'] || ''}" required>
+        </div>
+        <div class="form-group">
+          <label>區域</label>
+          <select id="editGroupRegion" class="form-select">
+            <option value="">請選擇</option>
+            <option value="內湖" ${group['區域'] === '內湖' ? 'selected' : ''}>內湖</option>
+            <option value="三重" ${group['區域'] === '三重' ? 'selected' : ''}>三重</option>
+            <option value="瑞芳" ${group['區域'] === '瑞芳' ? 'selected' : ''}>瑞芳</option>
+            <option value="松山" ${group['區域'] === '松山' ? 'selected' : ''}>松山</option>
+            <option value="基隆" ${group['區域'] === '基隆' ? 'selected' : ''}>基隆</option>
+            <option value="新莊" ${group['區域'] === '新莊' ? 'selected' : ''}>新莊</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>成員（按住 Ctrl/Cmd 可多選）</label>
+          <select id="editGroupMembers" class="form-select" multiple style="height: 200px;">
+            ${usersOptions}
+          </select>
+        </div>
+        <div class="form-group">
+          <label>說明</label>
+          <textarea id="editGroupDescription" class="form-input" rows="2">${group['說明'] || ''}</textarea>
+        </div>
+      </form>
+    `;
+
+    showModal('編輯分組', html, [
+      { text: '取消', class: 'btn-secondary', action: closeModal },
+      { text: '儲存', class: 'btn-primary', action: updateGroupData }
+    ]);
+  }
+
+  /**
+   * 更新分組資料
+   */
+  async function updateGroupData() {
+    const groupId = document.getElementById('editGroupId').value;
+    const name = document.getElementById('editGroupName').value;
+
+    if (!name) {
+      showToast('請輸入組別名稱', 'error');
+      return;
+    }
+
+    const memberSelect = document.getElementById('editGroupMembers');
+    const memberIds = Array.from(memberSelect.selectedOptions).map(o => o.value);
+
+    const group = {
+      name: name,
+      region: document.getElementById('editGroupRegion').value,
+      memberIds: memberIds,
+      description: document.getElementById('editGroupDescription').value
+    };
+
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .updateGroup(groupId, group);
+      });
+
+      if (result && result.success) {
+        showToast('分組已更新', 'success');
+        closeModal();
+        loadGroups();
+      } else {
+        showToast('更新失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('更新失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  /**
+   * 確認刪除分組
+   */
+  function confirmDeleteGroup(groupId) {
+    if (confirm('確定要刪除此分組嗎？此操作無法復原。')) {
+      deleteGroupData(groupId);
+    }
+  }
+
+  /**
+   * 刪除分組
+   */
+  async function deleteGroupData(groupId) {
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .deleteGroup(groupId);
+      });
+
+      if (result && result.success) {
+        showToast('分組已刪除', 'success');
+        loadGroups();
+      } else {
+        showToast('刪除失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('刪除失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  // 技能選項（系統預設 + 動態增加）
+  let skillOptions = ['廚務', '輪值', '服務', '禮節', '洗碗', '插花', '司機', '上執禮', '下執禮', '獻供', '三寶講述'];
+
+  function showAddUserModal() {
+    const skillsHtml = skillOptions.map(s =>
+      `<label class="skill-checkbox"><input type="checkbox" value="${s}"> ${s}</label>`
+    ).join('');
+
+    const html = `
+    <form id="userForm">
+      <div class="form-group">
+        <label>姓名 *</label>
+        <input type="text" id="userName" class="form-input" required>
+      </div>
+      <div class="form-group">
+        <label>性別 *</label>
+        <select id="userGender" class="form-select" required>
+          <option value="M">乾道（男）</option>
+          <option value="F">坤道（女）</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>區域</label>
+        <select id="userRegion" class="form-select">
+          <option value="">請選擇</option>
+          <option value="內湖">內湖</option>
+          <option value="三重">三重</option>
+          <option value="瑞芳">瑞芳</option>
+          <option value="松山">松山</option>
+          <option value="基隆">基隆</option>
+          <option value="新莊">新莊</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>電話</label>
+        <input type="tel" id="userPhone" class="form-input">
+      </div>
+      <div class="form-group">
+        <label>LINE ID</label>
+        <input type="text" id="userLineId" class="form-input">
+      </div>
+      <div class="form-group">
+        <label>技能</label>
+        <div class="skills-input-container">
+          <div class="skills-checkboxes">${skillsHtml}</div>
+          <div style="margin-top: 8px; display: flex; gap: 8px;">
+            <input type="text" id="newSkillInput" class="form-input" placeholder="輸入新技能..." style="flex: 1;">
+            <button type="button" class="btn btn-secondary" onclick="addCustomSkill()">新增</button>
+          </div>
+          <div id="customSkillsContainer" style="margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px;"></div>
+        </div>
+      </div>
+    </form>
+  `;
+
+    showModal('新增人員', html, [
+      { text: '取消', class: 'btn-secondary', action: closeModal },
+      { text: '儲存', class: 'btn-primary', action: saveUser }
+    ]);
+  }
+
+  /**
+   * 新增自訂技能
+   */
+  function addCustomSkill() {
+    const input = document.getElementById('newSkillInput');
+    const skill = input.value.trim();
+    if (!skill) return;
+
+    // 新增標籤
+    const container = document.getElementById('customSkillsContainer');
+    const tag = document.createElement('span');
+    tag.className = 'skill-tag';
+    tag.innerHTML = `${skill} <span onclick="this.parentElement.remove()" style="cursor: pointer; margin-left: 4px;">×</span>`;
+    tag.dataset.skill = skill;
+    container.appendChild(tag);
+
+    input.value = '';
+  }
+
+  async function saveUser() {
+    // 收集勾選的技能
+    const skills = [];
+    document.querySelectorAll('#userForm input[type="checkbox"]:checked').forEach(cb => {
+      skills.push(cb.value);
+    });
+    // 收集自訂技能
+    document.querySelectorAll('#customSkillsContainer .skill-tag').forEach(tag => {
+      const skill = tag.dataset.skill;
+      if (skill && !skills.includes(skill)) {
+        skills.push(skill);
+      }
+    });
+
+    const user = {
+      name: document.getElementById('userName').value,
+      gender: document.getElementById('userGender').value,
+      region: document.getElementById('userRegion').value,
+      phone: document.getElementById('userPhone').value,
+      lineId: document.getElementById('userLineId').value,
+      skills: skills
+    };
+
+    if (!user.name || !user.gender) {
+      showToast('請填寫必填欄位', 'error');
+      return;
+    }
+
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .createUser(user);
+      });
+
+      if (result && result.success) {
+        showToast('人員已新增', 'success');
+        closeModal();
+        loadUsers();
+      } else {
+        showToast('新增失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('新增失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  function createUser(user) {
+    return UserService.create(user);
+  }
+
+  // ============================================
+  // 排班作業
+  // ============================================
+  async function loadSchedule() {
+    const year = parseInt(document.getElementById('scheduleYear').value);
+    const month = parseInt(document.getElementById('scheduleMonth').value);
+
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .getScheduleData(year, month);
+      });
+
+      if (result) {
+        renderScheduleTable(result.events, result.assignments);
+      }
+    } catch (e) {
+      showToast('載入失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  function getScheduleData(year, month) {
+    const eventsResult = EventService.getByMonth(year, month);
+    const assignmentsResult = AssignmentService.getAll();
+
+    return {
+      events: eventsResult.success ? eventsResult.data : [],
+      assignments: assignmentsResult.success ? assignmentsResult.data : []
+    };
+  }
+
+  function renderScheduleTable(events, assignments) {
+    const html = events.map(e => {
+      const eventAssignments = assignments.filter(a => a.eventId === e.eventId);
+      const count = eventAssignments.length;
+      const minReq = 2; // 簡化，實際應從設定取得
+
+      const status = count >= minReq ? 'ready' :
+        count > 0 ? 'partial' : 'empty';
+      const statusText = count >= minReq ? '已完成' :
+        count > 0 ? '進行中' : '未排班';
+
+      const typeMap = { 1: '廚務', 2: '輪值', 3: '服務', 4: '禮節', 5: '其他' };
+
+      return `
+      <tr>
+        <td>${e.date}</td>
+        <td>${e.name}</td>
+        <td>${typeMap[e.priority] || '其他'}</td>
+        <td>${minReq}</td>
+        <td>${count}</td>
+        <td><span class="status-badge ${status}">${statusText}</span></td>
+        <td>
+          <button class="btn btn-secondary" onclick="showEventAssignments('${e.eventId}')">檢視</button>
+        </td>
+      </tr>
+    `;
+    }).join('');
+
+    document.getElementById('scheduleTableBody').innerHTML = html ||
+      '<tr><td colspan="7" class="text-muted">本月尚無活動</td></tr>';
+  }
+
+  async function runScheduling() {
+    const year = parseInt(document.getElementById('scheduleYear').value);
+    const month = parseInt(document.getElementById('scheduleMonth').value);
+
+    if (!confirm(`確定要執行 ${year}年${month}月 的自動排班嗎？\n這將清除現有排班並重新產生。`)) {
+      return;
+    }
+
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .runSchedulingEngine(year, month);
+      });
+
+      if (result && result.success) {
+        const data = result.data;
+        let message = `排班完成！\n共排班 ${data.totalAssignments} 人次`;
+
+        if (data.warnings && data.warnings.length > 0) {
+          message += `\n\n⚠️ ${data.warnings.length} 個警告：`;
+          data.warnings.slice(0, 3).forEach(w => {
+            message += `\n• ${w.message}`;
+          });
+          if (data.warnings.length > 3) {
+            message += `\n...還有 ${data.warnings.length - 3} 個警告`;
+          }
+        }
+
+        showToast('排班完成', 'success');
+
+        document.getElementById('schedulingResults').innerHTML = `
+        <div class="info-card">
+          <h3>排班結果</h3>
+          <p>✅ 共排班 <strong>${data.totalAssignments}</strong> 人次</p>
+          ${data.warnings && data.warnings.length > 0 ? `<p>⚠️ ${data.warnings.length} 個警告需要處理</p>` : '<p>✨ 沒有警告</p>'}
+        </div>
+      `;
+
+        loadSchedule();
+      } else {
+        showToast('排班失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('排班失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  function runSchedulingEngine(year, month) {
+    return SchedulingEngine.run(year, month);
+  }
+
+  // ============================================
+  // 換班市集
+  // ============================================
+  async function loadSwapContent(tab) {
+    showLoading();
+
+    let html = '';
+
+    try {
+      if (tab === 'marketplace') {
+        const result = await new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .getSwapMarketplace();
+        });
+
+        if (result && result.success && result.data.length > 0) {
+          html = result.data.map(item => `
+          <div class="upcoming-item">
+            <div class="upcoming-date">
+              <span class="upcoming-day">${new Date(item.event.date).getDate()}</span>
+              <span class="upcoming-month">${new Date(item.event.date).getMonth() + 1}月</span>
+            </div>
+            <div class="upcoming-info">
+              <div class="upcoming-name">${item.event.name}</div>
+              <div class="upcoming-days">${item.role} · 原：${item.applicant?.name || '未知'}</div>
+            </div>
+            <button class="btn btn-success" onclick="claimSwap('${item.swapId}')">認領</button>
+          </div>
+        `).join('');
+        } else {
+          html = '<p class="text-muted">目前沒有可認領的換班</p>';
+        }
+      } else if (tab === 'pendingApproval') {
+        const result = await new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .getPendingSwaps();
+        });
+
+        if (result && result.success && result.data.length > 0) {
+          html = result.data.map(item => `
+          <div class="upcoming-item">
+            <div class="upcoming-info">
+              <div class="upcoming-name">換班申請 #${item.swapId.substring(0, 8)}</div>
+              <div class="upcoming-days">${item.reason || '無說明'}</div>
+            </div>
+            <div>
+              <button class="btn btn-success" onclick="approveSwap('${item.swapId}')">核准</button>
+              <button class="btn btn-danger" onclick="rejectSwap('${item.swapId}')">駁回</button>
+            </div>
+          </div>
+        `).join('');
+        } else {
+          html = '<p class="text-muted">沒有待審核的申請</p>';
+        }
+      } else {
+        html = '<p class="text-muted">功能開發中...</p>';
+      }
+    } catch (e) {
+      html = '<p class="text-danger">載入失敗: ' + e.message + '</p>';
+    }
+
+    document.getElementById('swapContent').innerHTML = html;
+    hideLoading();
+  }
+
+  function getSwapMarketplace() {
+    return SwapService.getMarketplace();
+  }
+
+  function getPendingSwaps() {
+    return SwapService.getPending();
+  }
+
+  // ============================================
+  // 設定
+  // ============================================
+
+  let settingsCache = { skills: [], venues: [] };
+
+  async function loadSettings() {
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .getSettings();
+      });
+
+      if (result && result.success) {
+        settingsCache = result.data;
+        renderSkillsList(settingsCache.skills || []);
+        renderVenuesList(settingsCache.venues || []);
+
+        // 更新前端的 skillOptions
+        if (settingsCache.skills && settingsCache.skills.length > 0) {
+          skillOptions = settingsCache.skills;
+        }
+      }
+    } catch (e) {
+      console.error('載入設定失敗', e);
+    }
+
+    hideLoading();
+  }
+
+  // ==================== 技能管理 ====================
+
+  function renderSkillsList(skills) {
+    const html = skills.map(s => `
+      <span class="setting-tag">
+        ${s}
+        <span class="tag-remove" onclick="removeSkillOption('${s}')">×</span>
+      </span>
+    `).join('');
+
+    document.getElementById('skillsList').innerHTML = html || '<span class="text-muted">尚無技能</span>';
+  }
+
+  async function addSkillOption() {
+    const input = document.getElementById('newSkillName');
+    const skill = input.value.trim();
+    if (!skill) return;
+
+    if (settingsCache.skills && settingsCache.skills.includes(skill)) {
+      showToast('技能已存在', 'error');
+      return;
+    }
+
+    const skills = [...(settingsCache.skills || []), skill];
+
+    showLoading();
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .saveSkillOptions(skills);
+      });
+
+      if (result && result.success) {
+        settingsCache.skills = skills;
+        skillOptions = skills;
+        renderSkillsList(skills);
+        input.value = '';
+        showToast('技能已新增', 'success');
+      } else {
+        showToast('儲存失敗', 'error');
+      }
+    } catch (e) {
+      showToast('儲存失敗: ' + e.message, 'error');
+    }
+    hideLoading();
+  }
+
+  async function removeSkillOption(skill) {
+    if (!confirm(`確定要刪除技能「${skill}」嗎？`)) return;
+
+    const skills = (settingsCache.skills || []).filter(s => s !== skill);
+
+    showLoading();
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .saveSkillOptions(skills);
+      });
+
+      if (result && result.success) {
+        settingsCache.skills = skills;
+        skillOptions = skills;
+        renderSkillsList(skills);
+        showToast('技能已刪除', 'success');
+      }
+    } catch (e) {
+      showToast('刪除失敗: ' + e.message, 'error');
+    }
+    hideLoading();
+  }
+
+  // ==================== 班別/場所管理 ====================
+
+  function renderVenuesList(venues) {
+    const html = venues.map(v => `
+      <div class="venue-item">
+        <div class="venue-info">
+          <strong>${v.name}</strong>
+          <div class="venue-keywords">
+            ${(v.keywords || []).map(k => `<span class="keyword-tag">${k}</span>`).join('')}
+          </div>
+        </div>
+        <div class="venue-actions">
+          <button class="btn btn-secondary btn-sm" onclick="showEditVenueModal('${v.id}')">編輯</button>
+          <button class="btn btn-danger btn-sm" onclick="removeVenue('${v.id}')">刪除</button>
+        </div>
+      </div>
+    `).join('');
+
+    document.getElementById('venuesList').innerHTML = html || '<span class="text-muted">尚無班別設定</span>';
+  }
+
+  function showAddVenueModal() {
+    const html = `
+      <form id="venueForm">
+        <div class="form-group">
+          <label>班別名稱 *</label>
+          <input type="text" id="venueName" class="form-input" placeholder="例：天達堂開班" required>
+        </div>
+        <div class="form-group">
+          <label>匯入關鍵字（用於自動判斷活動歸屬）</label>
+          <div id="venueKeywordsContainer" style="display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px;"></div>
+          <div style="display: flex; gap: 8px;">
+            <input type="text" id="venueKeywordInput" class="form-input" placeholder="輸入關鍵字後按新增" style="flex: 1;">
+            <button type="button" class="btn btn-secondary" onclick="addVenueKeyword()">新增</button>
+          </div>
+        </div>
+      </form>
+    `;
+
+    showModal('新增班別', html, [
+      { text: '取消', class: 'btn-secondary', action: closeModal },
+      { text: '儲存', class: 'btn-primary', action: saveVenue }
+    ]);
+  }
+
+  function addVenueKeyword() {
+    const input = document.getElementById('venueKeywordInput');
+    const keyword = input.value.trim();
+    if (!keyword) return;
+
+    const container = document.getElementById('venueKeywordsContainer');
+    const tag = document.createElement('span');
+    tag.className = 'keyword-tag editable';
+    tag.innerHTML = `${keyword} <span onclick="this.parentElement.remove()" style="cursor: pointer;">×</span>`;
+    tag.dataset.keyword = keyword;
+    container.appendChild(tag);
+    input.value = '';
+  }
+
+  async function saveVenue() {
+    const name = document.getElementById('venueName').value.trim();
+    if (!name) {
+      showToast('請輸入班別名稱', 'error');
+      return;
+    }
+
+    const keywords = [];
+    document.querySelectorAll('#venueKeywordsContainer .keyword-tag').forEach(tag => {
+      const kw = tag.dataset.keyword;
+      if (kw) keywords.push(kw);
+    });
+
+    const venueId = 'venue_' + Date.now();
+    const newVenue = { id: venueId, name: name, keywords: keywords };
+    const venues = [...(settingsCache.venues || []), newVenue];
+
+    showLoading();
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .saveVenues(venues);
+      });
+
+      if (result && result.success) {
+        settingsCache.venues = venues;
+        renderVenuesList(venues);
+        closeModal();
+        showToast('班別已新增', 'success');
+      }
+    } catch (e) {
+      showToast('儲存失敗: ' + e.message, 'error');
+    }
+    hideLoading();
+  }
+
+  function showEditVenueModal(venueId) {
+    const venue = (settingsCache.venues || []).find(v => v.id === venueId);
+    if (!venue) return;
+
+    const keywordsHtml = (venue.keywords || []).map(k =>
+      `<span class="keyword-tag editable" data-keyword="${k}">${k} <span onclick="this.parentElement.remove()" style="cursor: pointer;">×</span></span>`
+    ).join('');
+
+    const html = `
+      <form id="editVenueForm">
+        <input type="hidden" id="editVenueId" value="${venue.id}">
+        <div class="form-group">
+          <label>班別名稱 *</label>
+          <input type="text" id="editVenueName" class="form-input" value="${venue.name}" required>
+        </div>
+        <div class="form-group">
+          <label>匯入關鍵字</label>
+          <div id="editVenueKeywordsContainer" style="display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px;">${keywordsHtml}</div>
+          <div style="display: flex; gap: 8px;">
+            <input type="text" id="editVenueKeywordInput" class="form-input" placeholder="輸入關鍵字後按新增" style="flex: 1;">
+            <button type="button" class="btn btn-secondary" onclick="addEditVenueKeyword()">新增</button>
+          </div>
+        </div>
+      </form>
+    `;
+
+    showModal('編輯班別', html, [
+      { text: '取消', class: 'btn-secondary', action: closeModal },
+      { text: '儲存', class: 'btn-primary', action: updateVenue }
+    ]);
+  }
+
+  function addEditVenueKeyword() {
+    const input = document.getElementById('editVenueKeywordInput');
+    const keyword = input.value.trim();
+    if (!keyword) return;
+
+    const container = document.getElementById('editVenueKeywordsContainer');
+    const tag = document.createElement('span');
+    tag.className = 'keyword-tag editable';
+    tag.innerHTML = `${keyword} <span onclick="this.parentElement.remove()" style="cursor: pointer;">×</span>`;
+    tag.dataset.keyword = keyword;
+    container.appendChild(tag);
+    input.value = '';
+  }
+
+  async function updateVenue() {
+    const venueId = document.getElementById('editVenueId').value;
+    const name = document.getElementById('editVenueName').value.trim();
+    if (!name) {
+      showToast('請輸入班別名稱', 'error');
+      return;
+    }
+
+    const keywords = [];
+    document.querySelectorAll('#editVenueKeywordsContainer .keyword-tag').forEach(tag => {
+      const kw = tag.dataset.keyword;
+      if (kw) keywords.push(kw);
+    });
+
+    const venues = (settingsCache.venues || []).map(v => {
+      if (v.id === venueId) {
+        return { ...v, name: name, keywords: keywords };
+      }
+      return v;
+    });
+
+    showLoading();
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .saveVenues(venues);
+      });
+
+      if (result && result.success) {
+        settingsCache.venues = venues;
+        renderVenuesList(venues);
+        closeModal();
+        showToast('班別已更新', 'success');
+      }
+    } catch (e) {
+      showToast('更新失敗: ' + e.message, 'error');
+    }
+    hideLoading();
+  }
+
+  async function removeVenue(venueId) {
+    if (!confirm('確定要刪除此班別嗎？')) return;
+
+    const venues = (settingsCache.venues || []).filter(v => v.id !== venueId);
+
+    showLoading();
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .saveVenues(venues);
+      });
+
+      if (result && result.success) {
+        settingsCache.venues = venues;
+        renderVenuesList(venues);
+        showToast('班別已刪除', 'success');
+      }
+    } catch (e) {
+      showToast('刪除失敗: ' + e.message, 'error');
+    }
+    hideLoading();
+  }
+
+  // ==================== 活動合併 ====================
+
+  async function showMergeEventsModal() {
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .getMergeableEvents();
+      });
+
+      if (result && result.success) {
+        const mergeGroups = result.data;
+
+        if (mergeGroups.length === 0) {
+          showToast('沒有發現可合併的活動', 'info');
+          hideLoading();
+          return;
+        }
+
+        const html = `
+          <p style="margin-bottom: 16px;">找到 <strong>${mergeGroups.length}</strong> 組可合併的活動，請勾選要合併的項目：</p>
+          <div style="max-height: 400px; overflow-y: auto;">
+            ${mergeGroups.map((group, idx) => `
+              <div class="merge-group" style="margin-bottom: 16px; padding: 12px; border: 1px solid #E5E7EB; border-radius: 8px;">
+                <div style="margin-bottom: 8px; display: flex; align-items: center; gap: 8px;">
+                  <input type="checkbox" id="mergeCheck_${idx}" checked style="width: 18px; height: 18px;">
+                  <strong>${group.date}</strong> - ${group.venueName}
+                </div>
+                <div style="font-size: 0.9rem; margin-left: 26px;">
+                  ${group.events.map((e, i) => `
+                    <label style="display: block; padding: 4px 0;">
+                      <input type="radio" name="keep_${idx}" value="${e.eventId}" data-name="${e.name}" ${i === 0 ? 'checked' : ''}>
+                      ${e.name} ${i === 0 ? '<span style="color: var(--success);">(保留)</span>' : ''}
+                    </label>
+                  `).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+          <input type="hidden" id="mergeGroupsData" value='${JSON.stringify(mergeGroups)}'>
+        `;
+
+        showModal('合併活動', html, [
+          { text: '取消', class: 'btn-secondary', action: closeModal },
+          { text: '執行合併', class: 'btn-primary', action: executeMergeEvents }
+        ]);
+      } else {
+        showToast('載入失敗', 'error');
+      }
+    } catch (e) {
+      showToast('載入失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  async function executeMergeEvents() {
+    const mergeGroups = JSON.parse(document.getElementById('mergeGroupsData').value);
+
+    let totalMerged = 0;
+    let totalAssignments = 0;
+    let processedGroups = 0;
+
+    showLoading();
+
+    try {
+      for (let i = 0; i < mergeGroups.length; i++) {
+        // 檢查是否勾選此組
+        const checkbox = document.getElementById(`mergeCheck_${i}`);
+        if (!checkbox || !checkbox.checked) continue;
+
+        const group = mergeGroups[i];
+        const keepRadio = document.querySelector(`input[name="keep_${i}"]:checked`);
+        const keepEventId = keepRadio?.value;
+        const keepEventName = keepRadio?.dataset.name || '';
+
+        if (!keepEventId) continue;
+
+        // 收集要刪除的活動 ID 和名稱
+        const deleteEventIds = [];
+        const deleteEventNames = [];
+
+        group.events.forEach(e => {
+          if (e.eventId !== keepEventId) {
+            deleteEventIds.push(e.eventId);
+            deleteEventNames.push(e.name);
+          }
+        });
+
+        if (deleteEventIds.length === 0) continue;
+
+        const result = await new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .mergeEvents(keepEventId, deleteEventIds, keepEventName, deleteEventNames);
+        });
+
+        if (result && result.success) {
+          totalMerged += result.data.eventsDeleted;
+          totalAssignments += result.data.assignmentsUpdated;
+          processedGroups++;
+        }
+      }
+
+      closeModal();
+      showToast(`合併完成！處理 ${processedGroups} 組，刪除 ${totalMerged} 個活動，轉移 ${totalAssignments} 筆排班`, 'success');
+      loadCalendar();
+    } catch (e) {
+      showToast('合併失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  // ==================== 班別輔助函數 ====================
+
+  /**
+   * 根據班別 ID 取得班別名稱
+   */
+  function getVenueName(venueId) {
+    if (!venueId) return null;
+    const venues = settingsCache.venues || [];
+    const venue = venues.find(v => v.id === venueId);
+    return venue ? venue.name : venueId;
+  }
+
+  /**
+   * 產生班別下拉選項 HTML
+   */
+  function getVenueOptionsHtml(selectedId) {
+    const venues = settingsCache.venues || [];
+    let html = '<option value="">請選擇班別</option>';
+    venues.forEach(v => {
+      const label = v.isNonScheduling ? `📋 ${v.name}（僅顯示）` : v.name;
+      html += `<option value="${v.id}" ${v.id === selectedId ? 'selected' : ''}>${label}</option>`;
+    });
+    return html;
+  }
+
+  /**
+   * 顯示無班別活動批次設定 Modal
+   */
+  async function showNoVenueEventsModal() {
+    showLoading();
+
+    try {
+      // 確保設定已載入
+      if (!settingsCache.venues || settingsCache.venues.length === 0) {
+        const settingsResult = await new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .getSettings();
+        });
+        if (settingsResult && settingsResult.success) {
+          settingsCache = settingsResult.data;
+        }
+      }
+
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .getEventsWithoutVenue();
+      });
+
+      console.log('getEventsWithoutVenue result:', JSON.stringify(result));
+
+      // 解析結果
+      let events = [];
+      if (result) {
+        if (result.success && Array.isArray(result.data)) {
+          events = result.data;
+        } else if (Array.isArray(result)) {
+          events = result;
+        } else if (result.error) {
+          throw new Error(result.error);
+        }
+      }
+
+      if (events.length === 0) {
+        showToast('所有活動都已設定班別', 'info');
+        hideLoading();
+        return;
+      }
+
+      // 儲存活動列表供篩選使用
+      window._noVenueEvents = events;
+
+      const html = `
+        <p style="margin-bottom: 12px;">共 <strong>${events.length}</strong> 個活動沒有班別</p>
+        
+        <div style="display: flex; gap: 8px; margin-bottom: 12px; align-items: center;">
+          <input type="text" id="venueFilterKeyword" class="form-input" placeholder="輸入關鍵字篩選..." style="flex: 1;" oninput="filterNoVenueEvents()">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="selectAllFilteredEvents()">全選</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="deselectAllFilteredEvents()">全不選</button>
+        </div>
+        
+        <div id="noVenueEventsList" style="max-height: 280px; overflow-y: auto; margin-bottom: 16px; border: 1px solid #E5E7EB; border-radius: 8px; padding: 8px;">
+          ${renderNoVenueEventsList(events)}
+        </div>
+        
+        <div class="form-group">
+          <label>設定班別為</label>
+          <select id="batchVenueSelect" class="form-select">
+            ${getVenueOptionsHtml('')}
+          </select>
+        </div>
+      `;
+
+      showModal('批次設定班別', html, [
+        { text: '取消', class: 'btn-secondary', action: closeModal },
+        { text: '套用', class: 'btn-primary', action: applyBatchVenue }
+      ]);
+    } catch (e) {
+      console.error('showNoVenueEventsModal error:', e);
+      showToast('載入失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  function renderNoVenueEventsList(events) {
+    if (events.length === 0) {
+      return '<p class="text-muted" style="text-align: center; padding: 16px;">沒有符合的活動</p>';
+    }
+    return events.slice(0, 100).map(e => `
+      <label class="venue-event-item" data-name="${e.name.toLowerCase()}" style="display: flex; align-items: center; padding: 8px; border-bottom: 1px solid #F3F4F6;">
+        <input type="checkbox" name="noVenueEvent" value="${e.eventId}" style="margin-right: 12px;">
+        <span style="flex: 1;">${e.name}</span>
+        <span class="text-muted" style="font-size: 0.85rem;">${e.date}</span>
+      </label>
+    `).join('') + (events.length > 100 ? '<p class="text-muted" style="padding: 8px;">僅顯示前 100 筆...</p>' : '');
+  }
+
+  function filterNoVenueEvents() {
+    const keyword = document.getElementById('venueFilterKeyword').value.toLowerCase().trim();
+    const events = window._noVenueEvents || [];
+
+    const filteredEvents = keyword
+      ? events.filter(e => e.name.toLowerCase().includes(keyword))
+      : events;
+
+    document.getElementById('noVenueEventsList').innerHTML = renderNoVenueEventsList(filteredEvents);
+  }
+
+  function selectAllFilteredEvents() {
+    document.querySelectorAll('#noVenueEventsList input[name="noVenueEvent"]').forEach(cb => {
+      cb.checked = true;
+    });
+  }
+
+  function deselectAllFilteredEvents() {
+    document.querySelectorAll('#noVenueEventsList input[name="noVenueEvent"]').forEach(cb => {
+      cb.checked = false;
+    });
+  }
+
+  async function applyBatchVenue() {
+    const venueId = document.getElementById('batchVenueSelect').value;
+    if (!venueId) {
+      showToast('請選擇班別', 'error');
+      return;
+    }
+
+    const eventIds = [];
+    document.querySelectorAll('input[name="noVenueEvent"]:checked').forEach(cb => {
+      eventIds.push(cb.value);
+    });
+
+    if (eventIds.length === 0) {
+      showToast('請選擇至少一個活動', 'error');
+      return;
+    }
+
+    showLoading();
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .batchUpdateEventVenue(eventIds, venueId);
+      });
+
+      if (result && result.success) {
+        closeModal();
+        showToast(`已更新 ${result.data.updated} 個活動的班別`, 'success');
+        loadCalendar();
+      } else {
+        showToast('更新失敗', 'error');
+      }
+    } catch (e) {
+      showToast('更新失敗: ' + e.message, 'error');
+    }
+    hideLoading();
+  }
+
+  async function initializeSystem() {
+    if (!confirm('確定要初始化系統嗎？這將建立所有必要的資料表和預設設定。')) {
+      return;
+    }
+
+    showLoading();
+
+    try {
+      await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .initializeSystem();
+      });
+
+      showToast('系統初始化完成', 'success');
+      loadSettings();
+    } catch (e) {
+      showToast('初始化失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  // ============================================
+  // Modal 控制
+  // ============================================
+  function showModal(title, bodyHtml, buttons) {
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalBody').innerHTML = bodyHtml;
+
+    const footerHtml = buttons.map(btn => `
+    <button class="btn ${btn.class}" onclick="${btn.action.name}()">${btn.text}</button>
+  `).join('');
+    document.getElementById('modalFooter').innerHTML = footerHtml;
+
+    document.getElementById('modal').classList.add('active');
+  }
+
+  function closeModal() {
+    document.getElementById('modal').classList.remove('active');
+  }
+
+  // ============================================
+  // 載入與通知
+  // ============================================
+  function showLoading() {
+    document.getElementById('loading').classList.add('active');
+  }
+
+  function hideLoading() {
+    document.getElementById('loading').classList.remove('active');
+  }
+
+  function showToast(message, type = '') {
+    const toast = document.getElementById('toast');
+    toast.textContent = message;
+    toast.className = 'toast active ' + type;
+
+    setTimeout(() => {
+      toast.classList.remove('active');
+    }, 3000);
+  }
+
+  // ============================================
+  // 匯入工具
+  // ============================================
+
+  // 匯入狀態
+  const importState = {
+    currentStep: 1,
+    selectedSheet: null,
+    selectedTemplate: null,
+    selectedYear: null,  // 使用者指定的年份
+    sheetAnalysis: null,
+    previewData: null
+  };
+
+  /**
+   * 開啟匯入工具
+   */
+  function showImportModal() {
+    // 切換到匯入頁面
+    navigateTo('import');
+    // 重置狀態
+    resetImportState();
+    // 載入工作表列表
+    loadSheetList();
+  }
+
+  /**
+   * 重置匯入狀態
+   */
+  function resetImportState() {
+    importState.currentStep = 1;
+    importState.selectedSheet = null;
+    importState.selectedTemplate = null;
+    importState.selectedYear = new Date().getFullYear() + 1; // 預設為下一年
+    importState.sheetAnalysis = null;
+    importState.previewData = null;
+
+    // 重置 UI
+    updateImportSteps(1);
+    document.getElementById('btnToStep3').disabled = true;
+  }
+
+  /**
+   * 更新步驟指示器
+   */
+  function updateImportSteps(step) {
+    const steps = document.querySelectorAll('.import-steps .step');
+    const contents = document.querySelectorAll('.import-step-content');
+
+    steps.forEach((s, idx) => {
+      s.classList.remove('active', 'completed');
+      if (idx + 1 < step) {
+        s.classList.add('completed');
+      } else if (idx + 1 === step) {
+        s.classList.add('active');
+      }
+    });
+
+    contents.forEach((c, idx) => {
+      c.classList.remove('active');
+      if (idx + 1 === step) {
+        c.classList.add('active');
+      }
+    });
+
+    importState.currentStep = step;
+  }
+
+  /**
+   * 前往指定步驟
+   */
+  async function goToImportStep(step) {
+    if (step === 2 && !importState.selectedSheet) {
+      showToast('請先選擇工作表', 'error');
+      return;
+    }
+
+    if (step === 3 && !importState.selectedTemplate) {
+      showToast('請先選擇匯入範本', 'error');
+      return;
+    }
+
+    updateImportSteps(step);
+
+    if (step === 2) {
+      await analyzeSelectedSheet();
+    } else if (step === 3) {
+      await loadImportPreview();
+    }
+  }
+
+  /**
+   * 載入工作表列表
+   */
+  async function loadSheetList() {
+    const container = document.getElementById('sheetList');
+    container.innerHTML = '<div class="loading-inline">載入工作表列表中...</div>';
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .getAllSheetNames();
+      });
+
+      if (result && result.success) {
+        const { available, system } = result.data;
+
+        let html = '';
+
+        // 可用的工作表
+        if (available.length > 0) {
+          html += available.map(name => `
+          <div class="sheet-item" onclick="selectSheet('${escapeHtml(name)}')">
+            <div class="sheet-name">${escapeHtml(name)}</div>
+            <div class="sheet-info">點擊選擇此工作表</div>
+          </div>
+        `).join('');
+        }
+
+        // 系統工作表（灰顯）
+        if (system.length > 0) {
+          html += system.map(name => `
+          <div class="sheet-item system">
+            <div class="sheet-name">
+              ${escapeHtml(name)}
+              <span class="sheet-badge system">系統</span>
+            </div>
+            <div class="sheet-info">此為系統工作表，無法匯入</div>
+          </div>
+        `).join('');
+        }
+
+        container.innerHTML = html || '<p class="text-muted">沒有找到可匯入的工作表</p>';
+      } else {
+        container.innerHTML = '<p class="text-danger">載入失敗: ' + (result?.error || '未知錯誤') + '</p>';
+      }
+    } catch (e) {
+      container.innerHTML = '<p class="text-danger">載入失敗: ' + e.message + '</p>';
+    }
+  }
+
+  /**
+   * 選擇工作表
+   */
+  function selectSheet(sheetName) {
+    importState.selectedSheet = sheetName;
+
+    // 更新 UI
+    document.querySelectorAll('#sheetList .sheet-item').forEach(item => {
+      item.classList.remove('selected');
+      if (item.querySelector('.sheet-name').textContent.trim() === sheetName) {
+        item.classList.add('selected');
+      }
+    });
+
+    // 自動前往下一步
+    goToImportStep(2);
+  }
+
+  /**
+   * 分析選定的工作表
+   */
+  async function analyzeSelectedSheet() {
+    document.getElementById('selectedSheetName').textContent = importState.selectedSheet;
+    document.getElementById('sheetAnalysis').innerHTML = '<div class="loading-inline">分析工作表結構中...</div>';
+    document.getElementById('templateList').innerHTML = '';
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .analyzeSheet(importState.selectedSheet);
+      });
+
+      if (result && result.success) {
+        importState.sheetAnalysis = result.data;
+        renderSheetAnalysis(result.data);
+        renderTemplateList(result.data);
+      } else {
+        document.getElementById('sheetAnalysis').innerHTML =
+          '<p class="text-danger">分析失敗: ' + (result?.error || '未知錯誤') + '</p>';
+      }
+    } catch (e) {
+      document.getElementById('sheetAnalysis').innerHTML =
+        '<p class="text-danger">分析失敗: ' + e.message + '</p>';
+    }
+  }
+
+  /**
+   * 顯示工作表分析結果
+   */
+  function renderSheetAnalysis(data) {
+    const sampleHtml = data.sampleData && data.sampleData.length > 0
+      ? `
+      <h4>資料預覽（前 ${Math.min(5, data.sampleData.length)} 列）</h4>
+      <div class="sample-data">
+        <table>
+          <thead>
+            <tr>${data.sampleData[0].map(h => `<th>${escapeHtml(String(h))}</th>`).join('')}</tr>
+          </thead>
+          <tbody>
+            ${data.sampleData.slice(1, 6).map(row => `
+              <tr>${row.map(cell => `<td>${escapeHtml(String(cell))}</td>`).join('')}</tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `
+      : '';
+
+    document.getElementById('sheetAnalysis').innerHTML = `
+    <div style="margin-bottom: 12px;">
+      <strong>總列數：</strong>${data.totalRows} 列 |
+      <strong>總欄數：</strong>${data.totalCols} 欄 |
+      <strong>表頭列：</strong>第 ${data.headerRow + 1} 列
+    </div>
+    ${sampleHtml}
+  `;
+  }
+
+  /**
+   * 顯示範本列表
+   */
+  function renderTemplateList(data) {
+    const templates = data.availableTemplates;
+    const suggested = data.suggestedTemplate;
+
+    const html = templates.map(t => `
+    <div class="template-item ${t.key === suggested ? 'recommended' : ''}"
+         onclick="selectTemplate('${t.key}', ${t.requiresYear || false})">
+      <div class="template-name">
+        ${escapeHtml(t.name)}
+        ${t.key === suggested ? '<span class="recommended-badge">推薦</span>' : ''}
+        ${t.requiresYear ? '<span class="sheet-badge">需指定年份</span>' : ''}
+      </div>
+      <div class="template-desc">${escapeHtml(t.description)}</div>
+    </div>
+  `).join('');
+
+    document.getElementById('templateList').innerHTML = html;
+
+    // 自動選擇推薦的範本
+    if (suggested) {
+      const suggestedTemplate = templates.find(t => t.key === suggested);
+      selectTemplate(suggested, suggestedTemplate?.requiresYear || false);
+    }
+  }
+
+  /**
+   * 選擇範本
+   */
+  function selectTemplate(templateKey, requiresYear) {
+    importState.selectedTemplate = templateKey;
+
+    // 更新 UI
+    document.querySelectorAll('#templateList .template-item').forEach(item => {
+      item.classList.remove('selected');
+    });
+
+    const selected = document.querySelector(`#templateList .template-item[onclick*="'${templateKey}'"]`);
+    if (selected) {
+      selected.classList.add('selected');
+    }
+
+    // 顯示或隱藏年份輸入區塊
+    const yearInputContainer = document.getElementById('yearInputContainer');
+    if (yearInputContainer) {
+      if (requiresYear) {
+        yearInputContainer.style.display = 'block';
+        // 設定預設年份
+        const yearInput = document.getElementById('importYear');
+        if (yearInput && !yearInput.value) {
+          yearInput.value = importState.selectedYear;
+        }
+      } else {
+        yearInputContainer.style.display = 'none';
+      }
+    }
+
+    // 啟用下一步按鈕
+    document.getElementById('btnToStep3').disabled = false;
+  }
+
+  /**
+   * 更新匯入年份
+   */
+  function updateImportYear(year) {
+    importState.selectedYear = parseInt(year);
+  }
+
+  /**
+   * 載入匯入預覽
+   */
+  async function loadImportPreview() {
+    document.getElementById('previewSheetName').textContent = importState.selectedSheet;
+
+    const template = importState.sheetAnalysis?.availableTemplates?.find(
+      t => t.key === importState.selectedTemplate
+    );
+    document.getElementById('previewTemplateName').textContent = template?.name || importState.selectedTemplate;
+
+    // 如果需要年份，顯示年份資訊
+    if (template?.requiresYear && importState.selectedYear) {
+      document.getElementById('previewTemplateName').textContent += ` (${importState.selectedYear}年)`;
+    }
+
+    document.getElementById('previewStats').innerHTML = '<div class="loading-inline">載入預覽中...</div>';
+
+    // 清空預覽內容（安全處理不存在的元素）
+    const previewContent = document.getElementById('previewContent');
+    if (previewContent) {
+      previewContent.innerHTML = '';
+    }
+
+    try {
+      // 準備 options（包含年份）
+      const options = {};
+      if (template?.requiresYear) {
+        options.year = importState.selectedYear;
+      }
+
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .previewImport(importState.selectedSheet, importState.selectedTemplate, options);
+      });
+
+      if (result && result.success) {
+        importState.previewData = result.data;
+        renderImportPreview(result.data);
+      } else {
+        document.getElementById('previewStats').innerHTML =
+          '<p class="text-danger">預覽失敗: ' + (result?.error || '未知錯誤') + '</p>';
+        if (previewContent) {
+          previewContent.innerHTML = '';
+        }
+      }
+    } catch (e) {
+      document.getElementById('previewStats').innerHTML =
+        '<p class="text-danger">預覽失敗: ' + e.message + '</p>';
+      if (previewContent) {
+        previewContent.innerHTML = '';
+      }
+    }
+  }
+
+  /**
+   * 顯示匯入預覽
+   */
+  function renderImportPreview(data) {
+    const targetTable = data.template?.targetTable || 'events';
+    document.getElementById('previewTargetTable').textContent = getTargetTableDisplayName(targetTable);
+
+    // 根據資料類型顯示不同的統計和預覽
+    if (data.previewRecords.users !== undefined || data.previewRecords.groups !== undefined) {
+      // 人員和群組資料
+      renderUsersAndGroupsPreview(data);
+    } else if (data.previewRecords.events !== undefined || data.previewRecords.assignments !== undefined) {
+      // 活動和排班資料
+      renderEventsAndAssignmentsPreview(data);
+    } else if (Array.isArray(data.previewRecords)) {
+      // 單純的活動資料（舊格式相容）
+      renderEventsPreview(data);
+    } else {
+      document.getElementById('previewStats').innerHTML = '<p class="text-muted">無法識別的資料格式</p>';
+      document.getElementById('previewContent').innerHTML = '';
+    }
+  }
+
+  /**
+   * 取得目標資料表顯示名稱
+   */
+  function getTargetTableDisplayName(targetTable) {
+    const names = {
+      'users': '人員資料',
+      'events': '行事曆',
+      'groups': '分組資料',
+      'assignments': '排班資料',
+      'users_and_groups': '人員+分組',
+      'events_and_assignments': '活動+排班'
+    };
+    return names[targetTable] || targetTable;
+  }
+
+  /**
+   * 顯示人員和群組預覽
+   */
+  function renderUsersAndGroupsPreview(data) {
+    const records = data.totalRecords;
+    const preview = data.previewRecords;
+
+    // 統計資訊
+    let statsHtml = '';
+    if (records.users !== undefined) {
+      statsHtml += `
+      <div class="preview-stat">
+        <div class="preview-stat-value">${records.users}</div>
+        <div class="preview-stat-label">人員</div>
+      </div>
+    `;
+    }
+    if (records.groups !== undefined) {
+      statsHtml += `
+      <div class="preview-stat">
+        <div class="preview-stat-value">${records.groups}</div>
+        <div class="preview-stat-label">群組</div>
+      </div>
+    `;
+    }
+    document.getElementById('previewStats').innerHTML = statsHtml;
+
+    // 預覽內容
+    let contentHtml = '';
+
+    // 人員表格
+    if (preview.users && preview.users.length > 0) {
+      contentHtml += `
+      <h3>👥 人員預覽（前 ${preview.users.length} 筆）</h3>
+      <div class="table-container">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>姓名</th>
+              <th>性別</th>
+              <th>區域</th>
+              <th>技能</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${preview.users.map(u => `
+              <tr>
+                <td>${escapeHtml(u.name || '-')}</td>
+                <td>${u.gender === 'M' ? '乾道' : u.gender === 'F' ? '坤道' : '-'}</td>
+                <td>${escapeHtml(u.region || '-')}</td>
+                <td>${escapeHtml((u.skills || []).join(', ') || '-')}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    }
+
+    // 群組表格
+    if (preview.groups && preview.groups.length > 0) {
+      contentHtml += `
+      <h3 style="margin-top: 16px;">📋 群組預覽（前 ${preview.groups.length} 筆）</h3>
+      <div class="table-container">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>群組ID</th>
+              <th>名稱</th>
+              <th>區域</th>
+              <th>負責人</th>
+              <th>成員數</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${preview.groups.map(g => `
+              <tr>
+                <td>${escapeHtml(g.groupId || '-')}</td>
+                <td>${escapeHtml(g.name || '-')}</td>
+                <td>${escapeHtml(g.region || '-')}</td>
+                <td>${escapeHtml(g.leader || '-')}</td>
+                <td>${(g.members || []).length}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    }
+
+    document.getElementById('previewContent').innerHTML = contentHtml || '<p class="text-muted">沒有找到可匯入的資料</p>';
+  }
+
+  /**
+   * 顯示活動和排班預覽
+   */
+  function renderEventsAndAssignmentsPreview(data) {
+    const records = data.totalRecords;
+    const preview = data.previewRecords;
+
+    // 統計資訊
+    let statsHtml = '';
+    if (records.events !== undefined) {
+      statsHtml += `
+      <div class="preview-stat">
+        <div class="preview-stat-value">${records.events}</div>
+        <div class="preview-stat-label">活動</div>
+      </div>
+    `;
+    }
+    if (records.assignments !== undefined) {
+      statsHtml += `
+      <div class="preview-stat">
+        <div class="preview-stat-value">${records.assignments}</div>
+        <div class="preview-stat-label">排班</div>
+      </div>
+    `;
+    }
+    document.getElementById('previewStats').innerHTML = statsHtml;
+
+    // 預覽內容
+    let contentHtml = '';
+
+    // 活動表格
+    if (preview.events && preview.events.length > 0) {
+      contentHtml += `
+      <h3>📅 活動預覽（前 ${preview.events.length} 筆）</h3>
+      <div class="table-container">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>日期</th>
+              <th>活動名稱</th>
+              <th>類型</th>
+              <th>備註</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${preview.events.map(e => {
+        let dateDisplay = e.date || '-';
+        if (e.endDate && e.endDate !== e.date) {
+          dateDisplay = e.date + ' ~ ' + e.endDate;
+        }
+        return `
+                <tr>
+                  <td>${escapeHtml(dateDisplay)}</td>
+                  <td>${escapeHtml(e.name || '-')}</td>
+                  <td>${escapeHtml(e.type || '-')}</td>
+                  <td>${escapeHtml(e.notes || '-')}</td>
+                </tr>
+              `;
+      }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    }
+
+    // 排班表格
+    if (preview.assignments && preview.assignments.length > 0) {
+      contentHtml += `
+      <h3 style="margin-top: 16px;">👥 排班預覽（前 ${preview.assignments.length} 筆）</h3>
+      <div class="table-container">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>日期</th>
+              <th>活動</th>
+              <th>工作類型</th>
+              <th>角色</th>
+              <th>指派</th>
+              <th>負責區域</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${preview.assignments.map(a => {
+        // 處理指派顯示
+        let assignedDisplay = '-';
+        if (a.userName) {
+          // 新格式：單一人員
+          assignedDisplay = a.userName;
+        } else if (a.userNames) {
+          // 舊格式：多人名字串
+          assignedDisplay = a.userNames;
+        } else if (a.groupCodes && a.groupCodes.length > 0) {
+          assignedDisplay = a.groupCodes.join(', ');
+        } else if (a.assignedUnit) {
+          const typeLabel = a.unitType === 'class' ? '班別' : (a.unitType === 'area' ? '區域' : '單位');
+          assignedDisplay = a.assignedUnit + '（' + typeLabel + '）';
+        }
+
+        // 處理角色顯示（支援陣列和字串）
+        let rolesDisplay = '-';
+        if (a.roles && Array.isArray(a.roles) && a.roles.length > 0) {
+          rolesDisplay = a.roles.join(', ');
+        } else if (a.role) {
+          rolesDisplay = a.role;
+        }
+
+        return `
+              <tr>
+                <td>${escapeHtml(a.date || '-')}</td>
+                <td>${escapeHtml(a.eventName || '-')}</td>
+                <td>${escapeHtml(a.workType || '-')}</td>
+                <td>${escapeHtml(rolesDisplay)}</td>
+                <td>${escapeHtml(assignedDisplay)}</td>
+                <td>${escapeHtml(a.assignedRegion || '-')}</td>
+              </tr>
+              `;
+      }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    }
+
+    document.getElementById('previewContent').innerHTML = contentHtml || '<p class="text-muted">沒有找到可匯入的資料</p>';
+  }
+
+  /**
+   * 顯示純活動預覽（舊格式相容）
+   */
+  function renderEventsPreview(data) {
+    // 統計資訊
+    document.getElementById('previewStats').innerHTML = `
+    <div class="preview-stat">
+      <div class="preview-stat-value">${data.totalRecords}</div>
+      <div class="preview-stat-label">總筆數</div>
+    </div>
+    <div class="preview-stat">
+      <div class="preview-stat-value">${data.previewRecords.length}</div>
+      <div class="preview-stat-label">預覽筆數</div>
+    </div>
+  `;
+
+    // 預覽表格
+    const tableHtml = `
+    <div class="table-container">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>日期</th>
+            <th>活動名稱</th>
+            <th>類型</th>
+            <th>備註</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${data.previewRecords.map(event => {
+      let dateDisplay = event.date || '-';
+      if (event.endDate && event.endDate !== event.date) {
+        dateDisplay = event.date + ' ~ ' + event.endDate;
+      }
+      return `
+              <tr>
+                <td>${escapeHtml(dateDisplay)}</td>
+                <td>${escapeHtml(event.name || '-')}</td>
+                <td>${escapeHtml(event.type || '-')}</td>
+                <td>${escapeHtml(event.notes || '-')}</td>
+              </tr>
+            `;
+    }).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+
+    document.getElementById('previewContent').innerHTML = data.previewRecords.length === 0
+      ? '<p class="text-muted">沒有找到可匯入的資料</p>'
+      : tableHtml;
+  }
+
+  /**
+   * 執行匯入
+   */
+  async function executeImportAction() {
+    if (!importState.selectedSheet || !importState.selectedTemplate) {
+      showToast('請完成所有步驟', 'error');
+      return;
+    }
+
+    const skipDuplicates = document.getElementById('skipDuplicates').checked;
+
+    // 檢查是否需要年份
+    const template = importState.sheetAnalysis?.availableTemplates?.find(
+      t => t.key === importState.selectedTemplate
+    );
+    const yearInfo = template?.requiresYear ? ` (${importState.selectedYear}年)` : '';
+
+    if (!confirm(`確定要匯入「${importState.selectedSheet}」的資料嗎？${yearInfo}\n\n預計匯入 ${importState.previewData?.totalRecords || 0} 筆活動`)) {
+      return;
+    }
+
+    showLoading();
+
+    try {
+      // 準備 options（包含跳過重複和年份）
+      const options = {
+        skipDuplicates: skipDuplicates
+      };
+      if (template?.requiresYear) {
+        options.year = importState.selectedYear;
+      }
+
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .executeImport(importState.selectedSheet, importState.selectedTemplate, options);
+      });
+
+      if (result && result.success) {
+        renderImportResult(result.data);
+        goToImportStep(4);
+        showToast('匯入完成！', 'success');
+      } else {
+        showToast('匯入失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('匯入失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  /**
+   * 顯示匯入結果
+   */
+  function renderImportResult(data) {
+    // 檢查是否為多資料表結果
+    if (data.users || data.groups || data.events || data.assignments) {
+      renderMultiTableImportResult(data);
+    } else {
+      // 單一資料表結果（舊格式）
+      renderSingleTableImportResult(data);
+    }
+  }
+
+  /**
+   * 顯示多資料表匯入結果
+   */
+  function renderMultiTableImportResult(data) {
+    let summaryHtml = '<div class="result-summary">';
+
+    if (data.users) {
+      summaryHtml += `
+      <div class="result-item">
+        <div class="result-value success">${data.users.success || 0}</div>
+        <div class="result-label">人員新增</div>
+      </div>
+    `;
+      if (data.users.updated > 0) {
+        summaryHtml += `
+        <div class="result-item">
+          <div class="result-value warning">${data.users.updated || 0}</div>
+          <div class="result-label">人員更新</div>
+        </div>
+      `;
+      }
+    }
+
+    if (data.groups) {
+      summaryHtml += `
+      <div class="result-item">
+        <div class="result-value success">${data.groups.success || 0}</div>
+        <div class="result-label">群組匯入</div>
+      </div>
+    `;
+    }
+
+    if (data.events) {
+      summaryHtml += `
+      <div class="result-item">
+        <div class="result-value success">${data.events.success || 0}</div>
+        <div class="result-label">活動匯入</div>
+      </div>
+    `;
+    }
+
+    if (data.assignments) {
+      summaryHtml += `
+      <div class="result-item">
+        <div class="result-value success">${data.assignments.success || 0}</div>
+        <div class="result-label">排班匯入</div>
+      </div>
+    `;
+    }
+
+    summaryHtml += '</div>';
+
+    // 收集所有跳過和失敗的統計
+    let skippedTotal = 0;
+    let failedTotal = 0;
+    let allErrors = [];
+
+    ['users', 'groups', 'events', 'assignments'].forEach(key => {
+      if (data[key]) {
+        skippedTotal += data[key].skipped || 0;
+        failedTotal += data[key].failed || 0;
+        if (data[key].errors) {
+          allErrors = allErrors.concat(data[key].errors.map(e => ({ ...e, type: key })));
+        }
+      }
+    });
+
+    summaryHtml += `
+    <div class="result-summary" style="margin-top: 12px;">
+      <div class="result-item">
+        <div class="result-value skipped">${skippedTotal}</div>
+        <div class="result-label">跳過（重複）</div>
+      </div>
+      <div class="result-item">
+        <div class="result-value failed">${failedTotal}</div>
+        <div class="result-label">失敗</div>
+      </div>
+    </div>
+  `;
+
+    // 錯誤明細
+    if (allErrors.length > 0) {
+      summaryHtml += `
+      <div class="section" style="margin-top: 16px;">
+        <h3>錯誤明細</h3>
+        <ul>
+          ${allErrors.slice(0, 20).map(e => `<li>[${e.type}] 第 ${e.row} 列：${escapeHtml(e.error || e.message || '未知錯誤')}</li>`).join('')}
+          ${allErrors.length > 20 ? `<li>...還有 ${allErrors.length - 20} 筆錯誤</li>` : ''}
+        </ul>
+      </div>
+    `;
+    }
+
+    document.getElementById('importResult').innerHTML = summaryHtml;
+  }
+
+  /**
+   * 顯示單一資料表匯入結果（舊格式相容）
+   */
+  function renderSingleTableImportResult(data) {
+    document.getElementById('importResult').innerHTML = `
+    <div class="result-summary">
+      <div class="result-item">
+        <div class="result-value success">${data.success || 0}</div>
+        <div class="result-label">成功匯入</div>
+      </div>
+      <div class="result-item">
+        <div class="result-value skipped">${data.skipped || 0}</div>
+        <div class="result-label">跳過（重複）</div>
+      </div>
+      <div class="result-item">
+        <div class="result-value failed">${data.failed || 0}</div>
+        <div class="result-label">失敗</div>
+      </div>
+    </div>
+
+    ${data.errors && data.errors.length > 0 ? `
+      <div class="section">
+        <h3>錯誤明細</h3>
+        <ul>
+          ${data.errors.map(e => `<li>第 ${e.row} 列：${escapeHtml(e.error)}</li>`).join('')}
+        </ul>
+      </div>
+    ` : ''}
+
+    ${data.imported && data.imported.length > 0 ? `
+      <div class="section">
+        <h3>已匯入資料（前 10 筆）</h3>
+        <ul>
+          ${data.imported.slice(0, 10).map(e => `<li>${escapeHtml(e.date || '')} ${escapeHtml(e.name || '')}</li>`).join('')}
+          ${data.imported.length > 10 ? `<li>...還有 ${data.imported.length - 10} 筆</li>` : ''}
+        </ul>
+      </div>
+    ` : ''}
+  `;
+  }
+
+  // ============================================
+  // 全量匯入功能
+  // ============================================
+
+  /**
+   * 顯示全量匯入對話框
+   */
+  function showFullImportDialog() {
+    const currentYear = new Date().getFullYear();
+    const defaultYear = currentYear + 1;
+
+    showModal('🚀 全量匯入', `
+    <div class="form-group">
+      <p>全量匯入會自動依序執行以下匯入：</p>
+      <ol style="margin: 12px 0; padding-left: 20px; line-height: 1.8;">
+        <li><strong>廚務分組</strong> → 匯入人員和廚務1-7組</li>
+        <li><strong>服務分組</strong> → 匯入人員和服務A-I組</li>
+        <li><strong>輪值人員</strong> → 匯入輪值人員</li>
+        <li><strong>天達行事曆</strong> → 匯入基礎活動（優先級0）</li>
+        <li><strong>輪廚表</strong> → 匯入廚務活動和排班（優先級1）</li>
+        <li><strong>輪值表</strong> → 匯入輪值活動和排班（優先級2）</li>
+        <li><strong>服務彙總表</strong> → 匯入服務活動和排班（優先級3）</li>
+        <li><strong>禮節辦道</strong> → 匯入禮節活動和排班（優先級4）</li>
+      </ol>
+    </div>
+    <div class="form-group">
+      <label>匯入年度</label>
+      <input type="number" id="fullImportYear" class="form-input" value="${defaultYear}" min="2020" max="2100" style="width: 120px;">
+      <p class="text-muted" style="margin-top: 4px; font-size: 12px;">
+        系統會尋找名稱包含此年份的工作表（如「廚務分組${defaultYear}」、「天達行事曆${defaultYear}」）
+      </p>
+    </div>
+    <div class="form-group">
+      <label class="checkbox-label">
+        <input type="checkbox" id="fullImportSkipDuplicates" checked>
+        跳過已存在的資料
+      </label>
+    </div>
+  `, `
+    <button class="btn btn-secondary" onclick="closeModal()">取消</button>
+    <button class="btn btn-success" onclick="executeFullImport()">
+      <span>🚀</span> 開始匯入
+    </button>
+  `);
+  }
+
+  /**
+   * 執行全量匯入
+   */
+  async function executeFullImport() {
+    const year = parseInt(document.getElementById('fullImportYear').value);
+    const skipDuplicates = document.getElementById('fullImportSkipDuplicates').checked;
+
+    if (!year || year < 2020 || year > 2100) {
+      showToast('請輸入有效的年份', 'error');
+      return;
+    }
+
+    if (!confirm(`確定要執行 ${year} 年度的全量匯入嗎？\n\n此操作會匯入人員、群組、活動和排班資料。`)) {
+      return;
+    }
+
+    closeModal();
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .executeFullImport({ year: year, skipDuplicates: skipDuplicates });
+      });
+
+      hideLoading();
+
+      if (result && result.success) {
+        showFullImportResult(result.data);
+        showToast('全量匯入完成！', 'success');
+      } else {
+        showToast('匯入失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      hideLoading();
+      showToast('匯入失敗: ' + e.message, 'error');
+    }
+  }
+
+  /**
+   * 顯示全量匯入結果
+   */
+  function showFullImportResult(data) {
+    let resultHtml = `
+    <div class="result-summary">
+      <div class="result-item">
+        <div class="result-value success">${data.users?.success || 0}</div>
+        <div class="result-label">人員</div>
+      </div>
+      <div class="result-item">
+        <div class="result-value success">${data.groups?.success || 0}</div>
+        <div class="result-label">群組</div>
+      </div>
+      <div class="result-item">
+        <div class="result-value success">${data.events?.success || 0}</div>
+        <div class="result-label">活動</div>
+      </div>
+      <div class="result-item">
+        <div class="result-value success">${data.assignments?.success || 0}</div>
+        <div class="result-label">排班</div>
+      </div>
+    </div>
+  `;
+
+    // 統計跳過和失敗
+    const skippedTotal = (data.users?.skipped || 0) + (data.groups?.skipped || 0) +
+      (data.events?.skipped || 0) + (data.assignments?.skipped || 0);
+    const failedTotal = (data.users?.failed || 0) + (data.groups?.failed || 0) +
+      (data.events?.failed || 0) + (data.assignments?.failed || 0);
+
+    resultHtml += `
+    <div style="margin-top: 16px; text-align: center;">
+      <span style="color: #888;">跳過（重複）：${skippedTotal}</span>
+      <span style="margin: 0 12px;">|</span>
+      <span style="color: ${failedTotal > 0 ? '#e74c3c' : '#888'};">失敗：${failedTotal}</span>
+    </div>
+  `;
+
+    // 錯誤明細
+    if (data.errors && data.errors.length > 0) {
+      resultHtml += `
+      <div style="margin-top: 16px;">
+        <h4>錯誤明細</h4>
+        <ul style="max-height: 200px; overflow-y: auto;">
+          ${data.errors.slice(0, 20).map(e => `<li>${escapeHtml(e.stage || '')}: ${escapeHtml(e.error || '')}</li>`).join('')}
+          ${data.errors.length > 20 ? `<li>...還有 ${data.errors.length - 20} 筆錯誤</li>` : ''}
+        </ul>
+      </div>
+    `;
+    }
+
+    showModal('📊 全量匯入結果', resultHtml, `
+    <button class="btn btn-primary" onclick="closeModal(); loadDashboard();">確定</button>
+    <button class="btn btn-secondary" onclick="closeModal(); navigateTo('users');">查看人員</button>
+    <button class="btn btn-secondary" onclick="closeModal(); navigateTo('calendar');">查看行事曆</button>
+  `);
+  }
+
+  /**
+   * HTML 跳脫
+   */
+  function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+  }
+
+  // ============================================
+  // 活動分類工具
+  // ============================================
+
+  // 分類工具狀態
+  const classifyState = {
+    unclassifiedEvents: [],
+    selectedEvents: new Set(),
+    availableTypes: []
+  };
+
+  /**
+   * 開啟活動分類工具
+   */
+  async function showClassifyTool() {
+    showLoading();
+
+    try {
+      // 同時載入未分類活動和所有類型
+      const [eventsResult, typesResult] = await Promise.all([
+        new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .getUnclassifiedEvents();
+        }),
+        new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .getAllEventTypes();
+        })
+      ]);
+
+      if (eventsResult && eventsResult.success) {
+        classifyState.unclassifiedEvents = eventsResult.data;
+      }
+      if (typesResult && typesResult.success) {
+        classifyState.availableTypes = typesResult.data;
+      }
+
+      classifyState.selectedEvents.clear();
+
+      renderClassifyModal();
+    } catch (e) {
+      showToast('載入失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  /**
+   * 顯示分類工具 Modal
+   */
+  function renderClassifyModal() {
+    const events = classifyState.unclassifiedEvents;
+    const types = classifyState.availableTypes;
+
+    if (events.length === 0) {
+      showModal('活動分類', `
+      <div style="text-align: center; padding: 40px;">
+        <div style="font-size: 48px; margin-bottom: 16px;">✅</div>
+        <h3>太棒了！</h3>
+        <p class="text-muted">目前沒有待分類的活動</p>
+      </div>
+    `, [
+        { text: '關閉', class: 'btn-secondary', action: closeModal }
+      ]);
+      return;
+    }
+
+    // 類型快速選擇按鈕
+    const typeButtons = types.filter(t => t !== '未分類').map(t => `
+    <button class="btn btn-secondary classify-type-btn" data-type="${escapeHtml(t)}" onclick="batchClassify('${escapeHtml(t)}')">
+      ${escapeHtml(t)}
+    </button>
+  `).join('');
+
+    // 活動列表（可勾選）
+    const eventRows = events.map(e => {
+      const dateDisplay = e.endDate && e.endDate !== e.date
+        ? `${e.date} ~ ${e.endDate}`
+        : e.date || '-';
+      return `
+      <tr>
+        <td>
+          <input type="checkbox" class="classify-checkbox" value="${e.eventId}"
+                 onchange="toggleEventSelection('${e.eventId}', this.checked)">
+        </td>
+        <td>${escapeHtml(dateDisplay)}</td>
+        <td>${escapeHtml(e.name || '-')}</td>
+        <td>${escapeHtml(e.notes || '-')}</td>
+      </tr>
+    `;
+    }).join('');
+
+    const html = `
+    <div class="classify-container">
+      <div class="classify-header">
+        <p>共有 <strong>${events.length}</strong> 筆活動待分類</p>
+        <div class="classify-actions">
+          <label class="checkbox-label" style="margin-right: 16px;">
+            <input type="checkbox" id="selectAllEvents" onchange="toggleSelectAll(this.checked)">
+            全選
+          </label>
+          <span id="selectedCount">已選 0 筆</span>
+        </div>
+      </div>
+
+      <div class="classify-types">
+        <span style="margin-right: 12px;">快速分類為：</span>
+        ${typeButtons}
+      </div>
+
+      <div class="table-container" style="max-height: 400px; overflow-y: auto;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="width: 40px;"></th>
+              <th>日期</th>
+              <th>活動名稱</th>
+              <th>備註</th>
+            </tr>
+          </thead>
+          <tbody id="classifyTableBody">
+            ${eventRows}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="classify-custom" style="margin-top: 16px;">
+        <label>自訂類型：</label>
+        <div style="display: flex; gap: 8px; margin-top: 8px;">
+          <input type="text" id="customType" class="form-input" placeholder="輸入新類型名稱" style="flex: 1;">
+          <button class="btn btn-primary" onclick="batchClassifyCustom()">套用自訂類型</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+    showModal('活動分類工具', html, [
+      { text: '關閉', class: 'btn-secondary', action: closeModal }
+    ]);
+  }
+
+  /**
+   * 切換單一活動選擇
+   */
+  function toggleEventSelection(eventId, checked) {
+    if (checked) {
+      classifyState.selectedEvents.add(eventId);
+    } else {
+      classifyState.selectedEvents.delete(eventId);
+    }
+    updateSelectedCount();
+  }
+
+  /**
+   * 切換全選
+   */
+  function toggleSelectAll(checked) {
+    const checkboxes = document.querySelectorAll('.classify-checkbox');
+    checkboxes.forEach(cb => {
+      cb.checked = checked;
+      if (checked) {
+        classifyState.selectedEvents.add(cb.value);
+      } else {
+        classifyState.selectedEvents.delete(cb.value);
+      }
+    });
+    updateSelectedCount();
+  }
+
+  /**
+   * 更新已選數量顯示
+   */
+  function updateSelectedCount() {
+    const countEl = document.getElementById('selectedCount');
+    if (countEl) {
+      countEl.textContent = `已選 ${classifyState.selectedEvents.size} 筆`;
+    }
+  }
+
+  /**
+   * 批次分類
+   */
+  async function batchClassify(newType) {
+    const eventIds = Array.from(classifyState.selectedEvents);
+
+    if (eventIds.length === 0) {
+      showToast('請先勾選要分類的活動', 'error');
+      return;
+    }
+
+    if (!confirm(`確定要將 ${eventIds.length} 筆活動分類為「${newType}」嗎？`)) {
+      return;
+    }
+
+    showLoading();
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .batchUpdateEventType(eventIds, newType);
+      });
+
+      if (result && result.success) {
+        showToast(`成功更新 ${result.data.updated} 筆活動`, 'success');
+
+        // 重新載入未分類活動
+        const eventsResult = await new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .getUnclassifiedEvents();
+        });
+
+        if (eventsResult && eventsResult.success) {
+          classifyState.unclassifiedEvents = eventsResult.data;
+          classifyState.selectedEvents.clear();
+          renderClassifyModal();
+        }
+      } else {
+        showToast('更新失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('更新失敗: ' + e.message, 'error');
+    }
+
+    hideLoading();
+  }
+
+  /**
+   * 使用自訂類型批次分類
+   */
+  async function batchClassifyCustom() {
+    const customType = document.getElementById('customType')?.value?.trim();
+
+    if (!customType) {
+      showToast('請輸入自訂類型名稱', 'error');
+      return;
+    }
+
+    await batchClassify(customType);
+  }
+</script>
+
+<!-- 補漏函數 -->
+<script>
+  /**
+   * 編輯人員
+   */
+  async function editUser(userId) {
+    showLoading();
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .getUser(userId);
+      });
+
+      if (result && result.success) {
+        const user = result.data;
+        const userSkills = user.skills || [];
+
+        // 建立技能選項 checkboxes
+        const skillsHtml = skillOptions.map(s => {
+          const checked = userSkills.includes(s) ? 'checked' : '';
+          return `<label class="skill-checkbox"><input type="checkbox" value="${s}" ${checked}> ${s}</label>`;
+        }).join('');
+
+        // 找出用戶有但系統沒有的技能（自訂技能）
+        const customSkills = userSkills.filter(s => !skillOptions.includes(s));
+        const customSkillsHtml = customSkills.map(s =>
+          `<span class="skill-tag" data-skill="${s}">${s} <span onclick="this.parentElement.remove()" style="cursor: pointer; margin-left: 4px;">×</span></span>`
+        ).join('');
+
+        const html = `
+        <form id="editUserForm">
+          <input type="hidden" id="editUserId" value="${user.userId}">
+          <div class="form-group">
+            <label>姓名 *</label>
+            <input type="text" id="editUserName" class="form-input" value="${user.name}" required>
+          </div>
+          <div class="form-group">
+            <label>性別 *</label>
+            <select id="editUserGender" class="form-select" required>
+              <option value="M" ${user.gender === 'M' ? 'selected' : ''}>乾道（男）</option>
+              <option value="F" ${user.gender === 'F' ? 'selected' : ''}>坤道（女）</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>區域</label>
+            <select id="editUserRegion" class="form-select">
+              <option value="">請選擇</option>
+              <option value="內湖" ${user.region === '內湖' ? 'selected' : ''}>內湖</option>
+              <option value="三重" ${user.region === '三重' ? 'selected' : ''}>三重</option>
+              <option value="瑞芳" ${user.region === '瑞芳' ? 'selected' : ''}>瑞芳</option>
+              <option value="松山" ${user.region === '松山' ? 'selected' : ''}>松山</option>
+              <option value="基隆" ${user.region === '基隆' ? 'selected' : ''}>基隆</option>
+              <option value="新莊" ${user.region === '新莊' ? 'selected' : ''}>新莊</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>電話</label>
+            <input type="tel" id="editUserPhone" class="form-input" value="${user.phone || ''}">
+          </div>
+          <div class="form-group">
+            <label>LINE ID</label>
+            <input type="text" id="editUserLineId" class="form-input" value="${user.lineId || ''}">
+          </div>
+          <div class="form-group">
+            <label>技能</label>
+            <div class="skills-input-container">
+              <div class="skills-checkboxes">${skillsHtml}</div>
+              <div style="margin-top: 8px; display: flex; gap: 8px;">
+                <input type="text" id="editNewSkillInput" class="form-input" placeholder="輸入新技能..." style="flex: 1;">
+                <button type="button" class="btn btn-secondary" onclick="addEditCustomSkill()">新增</button>
+              </div>
+              <div id="editCustomSkillsContainer" style="margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px;">${customSkillsHtml}</div>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>狀態</label>
+             <select id="editUserStatus" class="form-select">
+              <option value="在職" ${user.status === '在職' ? 'selected' : ''}>在職</option>
+              <option value="暫停服務" ${user.status === '暫停服務' ? 'selected' : ''}>暫停服務</option>
+            </select>
+          </div>
+        </form>
+      `;
+
+        showModal('編輯人員', html, [
+          { text: '取消', class: 'btn-secondary', action: closeModal },
+          { text: '更新', class: 'btn-primary', action: updateUserAction }
+        ]);
+      } else {
+        showToast('載入失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('載入失敗: ' + e.message, 'error');
+    }
+    hideLoading();
+  }
+
+  /**
+   * 編輯時新增自訂技能
+   */
+  function addEditCustomSkill() {
+    const input = document.getElementById('editNewSkillInput');
+    const skill = input.value.trim();
+    if (!skill) return;
+
+    const container = document.getElementById('editCustomSkillsContainer');
+    const tag = document.createElement('span');
+    tag.className = 'skill-tag';
+    tag.innerHTML = `${skill} <span onclick="this.parentElement.remove()" style="cursor: pointer; margin-left: 4px;">×</span>`;
+    tag.dataset.skill = skill;
+    container.appendChild(tag);
+
+    input.value = '';
+  }
+
+  async function updateUserAction() {
+    const userId = document.getElementById('editUserId').value;
+
+    // 收集技能
+    const skills = [];
+    document.querySelectorAll('#editUserForm input[type="checkbox"]:checked').forEach(cb => {
+      skills.push(cb.value);
+    });
+    document.querySelectorAll('#editCustomSkillsContainer .skill-tag').forEach(tag => {
+      const skill = tag.dataset.skill;
+      if (skill && !skills.includes(skill)) {
+        skills.push(skill);
+      }
+    });
+
+    const user = {
+      name: document.getElementById('editUserName').value,
+      gender: document.getElementById('editUserGender').value,
+      region: document.getElementById('editUserRegion').value,
+      phone: document.getElementById('editUserPhone').value,
+      lineId: document.getElementById('editUserLineId').value,
+      status: document.getElementById('editUserStatus').value,
+      skills: skills
+    };
+
+    showLoading();
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .updateUser(userId, user);
+      });
+
+      if (result && result.success) {
+        showToast('人員已更新', 'success');
+        closeModal();
+        loadUsers();
+      } else {
+        showToast('更新失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('更新失敗: ' + e.message, 'error');
+    }
+    hideLoading();
+  }
+
+  /**
+   * 新增班別設定 Modal
+   */
+  function showAddShiftConfigModal() {
+    const html = `
+    <form id="shiftConfigForm">
+      <div class="form-group">
+        <label>班別代碼 (例如: KITCHEN_1) *</label>
+        <input type="text" id="configCode" class="form-input" required placeholder="全大寫英數底線">
+      </div>
+      <div class="form-group">
+        <label>班別名稱 *</label>
+        <input type="text" id="configName" class="form-input" required>
+      </div>
+      <div class="form-group">
+        <label>連續天數 (區塊鎖定天數)</label>
+        <input type="number" id="configBlockDays" class="form-input" value="1" min="1">
+      </div>
+      <div class="form-group">
+        <label>最低需求人數</label>
+        <input type="number" id="configMinReq" class="form-input" value="1" min="1">
+      </div>
+      <div class="form-group">
+        <label>資歷要求</label>
+        <select id="configLevelReq" class="form-select">
+          <option value="">無</option>
+          <option value="新民班">新民班</option>
+          <option value="至善班">至善班</option>
+          <option value="講師">講師</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>說明</label>
+        <textarea id="configDesc" class="form-input" rows="2"></textarea>
+      </div>
+    </form>
+  `;
+
+    showModal('新增班別設定', html, [
+      { text: '取消', class: 'btn-secondary', action: closeModal },
+      { text: '儲存', class: 'btn-primary', action: saveShiftConfig }
+    ]);
+  }
+
+  async function saveShiftConfig() {
+    const config = {
+      code: document.getElementById('configCode').value.toUpperCase(),
+      name: document.getElementById('configName').value,
+      blockDays: parseInt(document.getElementById('configBlockDays').value),
+      minReq: parseInt(document.getElementById('configMinReq').value),
+      levelReq: document.getElementById('configLevelReq').value,
+      description: document.getElementById('configDesc').value
+    };
+
+    if (!config.code || !config.name) {
+      showToast('請填寫必填欄位', 'error');
+      return;
+    }
+
+    showLoading();
+    try {
+      const result = await new Promise((resolve, reject) => {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          .createShiftConfig(config);
+      });
+
+      if (result && result.success) {
+        showToast('班別設定已新增', 'success');
+        closeModal();
+        loadSettings();
+      } else {
+        showToast('新增失敗: ' + (result?.error || '未知錯誤'), 'error');
+      }
+    } catch (e) {
+      showToast('新增失敗: ' + e.message, 'error');
+    }
+    hideLoading();
+  }
+</script>

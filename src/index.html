@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>天達堂排班管理系統</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <?!= include('styles'); ?>
+</head>
+
+<body>
+  <!-- 導航列 -->
+  <nav class="navbar">
+    <div class="navbar-brand">
+      <span class="navbar-logo">🙏</span>
+      <span class="navbar-title">天達堂排班管理系統</span>
+    </div>
+    <div class="navbar-menu">
+      <a href="#" class="nav-item active" data-page="dashboard" onclick="navigateTo('dashboard')">
+        <span class="nav-icon">📊</span>
+        <span class="nav-text">儀表板</span>
+      </a>
+      <a href="#" class="nav-item" data-page="calendar" onclick="navigateTo('calendar')">
+        <span class="nav-icon">📅</span>
+        <span class="nav-text">行事曆</span>
+      </a>
+      <a href="#" class="nav-item" data-page="users" onclick="navigateTo('users')">
+        <span class="nav-icon">👥</span>
+        <span class="nav-text">人員管理</span>
+      </a>
+      <a href="#" class="nav-item" data-page="scheduling" onclick="navigateTo('scheduling')">
+        <span class="nav-icon">📋</span>
+        <span class="nav-text">排班作業</span>
+      </a>
+      <a href="#" class="nav-item" data-page="swap" onclick="navigateTo('swap')">
+        <span class="nav-icon">🔄</span>
+        <span class="nav-text">換班市集</span>
+      </a>
+      <a href="#" class="nav-item" data-page="settings" onclick="navigateTo('settings')">
+        <span class="nav-icon">⚙️</span>
+        <span class="nav-text">設定</span>
+      </a>
+    </div>
+    <div class="navbar-user">
+      <span id="currentUser">管理員</span>
+    </div>
+  </nav>
+
+  <!-- 主要內容區 -->
+  <main class="main-content">
+    <!-- 儀表板頁面 -->
+    <div id="page-dashboard" class="page active">
+      <div class="page-header">
+        <h1>排班進度儀表板</h1>
+        <div class="header-actions">
+          <select id="dashboardYear" class="form-select">
+            <option value="2025">2025年</option>
+            <option value="2026">2026年</option>
+          </select>
+          <select id="dashboardMonth" class="form-select">
+            <option value="1">1月</option>
+            <option value="2">2月</option>
+            <option value="3">3月</option>
+            <option value="4">4月</option>
+            <option value="5">5月</option>
+            <option value="6">6月</option>
+            <option value="7">7月</option>
+            <option value="8">8月</option>
+            <option value="9">9月</option>
+            <option value="10">10月</option>
+            <option value="11">11月</option>
+            <option value="12">12月</option>
+          </select>
+          <button class="btn btn-primary" onclick="loadDashboard()">
+            <span>🔄</span> 重新整理
+          </button>
+        </div>
+      </div>
+
+      <!-- 總覽卡片 -->
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-icon">📅</div>
+          <div class="stat-info">
+            <div class="stat-value" id="totalEvents">0</div>
+            <div class="stat-label">本月活動</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon">👥</div>
+          <div class="stat-info">
+            <div class="stat-value" id="totalAssignments">0</div>
+            <div class="stat-label">排班人次</div>
+          </div>
+        </div>
+        <div class="stat-card success">
+          <div class="stat-icon">✅</div>
+          <div class="stat-info">
+            <div class="stat-value" id="completionRate">0%</div>
+            <div class="stat-label">完成率</div>
+          </div>
+        </div>
+        <div class="stat-card warning">
+          <div class="stat-icon">⏳</div>
+          <div class="stat-info">
+            <div class="stat-value" id="pendingConfirm">0</div>
+            <div class="stat-label">待確認</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 圖表與列表 Grid -->
+      <div class="dashboard-grid"
+        style="display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 24px; margin-bottom: 24px;">
+        <!-- 各類別進度 (Chart) -->
+        <div class="section"
+          style="background: white; padding: 24px; border-radius: var(--radius-lg); box-shadow: var(--shadow-sm);">
+          <h2>📈 各類別排班概況</h2>
+          <div style="height: 320px; position: relative;">
+            <canvas id="categoryChart"></canvas>
+          </div>
+        </div>
+
+        <!-- 人力缺口警示 -->
+        <div class="section"
+          style="background: white; padding: 24px; border-radius: var(--radius-lg); box-shadow: var(--shadow-sm);">
+          <h2>⚠️ 人力缺口警示</h2>
+          <div class="shortage-list" id="shortageList" style="max-height: 320px; overflow-y: auto; padding-right: 8px;">
+            <!-- 動態載入 -->
+          </div>
+        </div>
+      </div>
+
+      <!-- 各類別進度列表 (隱藏) -->
+      <div id="categoryProgress" style="display: none;"></div>
+
+      <!-- 即將到來的活動 -->
+      <div class="section">
+        <h2>📆 即將到來的活動</h2>
+        <div class="upcoming-list" id="upcomingList">
+          <!-- 動態載入 -->
+        </div>
+      </div>
+    </div>
+
+    <!-- 行事曆頁面 -->
+    <div id="page-calendar" class="page">
+      <div class="page-header">
+        <h1>行事曆管理</h1>
+        <div class="header-actions">
+          <!-- 視圖切換 -->
+          <div class="view-toggle">
+            <button class="view-btn active" data-view="calendar" onclick="switchCalendarView('calendar')">📅 月曆</button>
+            <button class="view-btn" data-view="list" onclick="switchCalendarView('list')">📋 列表</button>
+          </div>
+          <button class="btn btn-primary" onclick="showAddEventModal()">
+            <span>➕</span> 新增活動
+          </button>
+        </div>
+      </div>
+
+      <!-- 日期控制列 -->
+      <div class="calendar-controls">
+        <div class="calendar-nav">
+          <button class="btn btn-icon" onclick="prevMonth()">◀</button>
+          <select id="calendarYear" class="form-select" onchange="onCalendarDateChange()">
+            <option value="2024">2024年</option>
+            <option value="2025">2025年</option>
+            <option value="2026">2026年</option>
+            <option value="2027">2027年</option>
+          </select>
+          <select id="calendarMonth" class="form-select" onchange="onCalendarDateChange()">
+            <option value="1">1月</option>
+            <option value="2">2月</option>
+            <option value="3">3月</option>
+            <option value="4">4月</option>
+            <option value="5">5月</option>
+            <option value="6">6月</option>
+            <option value="7">7月</option>
+            <option value="8">8月</option>
+            <option value="9">9月</option>
+            <option value="10">10月</option>
+            <option value="11">11月</option>
+            <option value="12">12月</option>
+          </select>
+          <button class="btn btn-icon" onclick="nextMonth()">▶</button>
+          <button class="btn btn-secondary" onclick="goToToday()">今天</button>
+        </div>
+      </div>
+
+      <!-- 篩選工具列 -->
+      <div class="calendar-filters">
+        <div class="filter-group">
+          <label>活動類型</label>
+          <div class="filter-chips" id="typeFilterChips">
+            <button class="chip active" data-type="all" onclick="filterByType('all')">全部</button>
+            <button class="chip kitchen" data-type="1" onclick="filterByType(1)">廚務</button>
+            <button class="chip duty" data-type="2" onclick="filterByType(2)">輪值</button>
+            <button class="chip service" data-type="3" onclick="filterByType(3)">服務</button>
+            <button class="chip ritual" data-type="4" onclick="filterByType(4)">禮節</button>
+          </div>
+        </div>
+        <div class="filter-group">
+          <label>負責區域</label>
+          <select id="calendarRegionFilter" class="form-select" onchange="filterByRegion()">
+            <option value="">全部區域</option>
+            <option value="內湖">內湖</option>
+            <option value="三重">三重</option>
+            <option value="瑞芳">瑞芳</option>
+            <option value="松山">松山</option>
+            <option value="基隆">基隆</option>
+            <option value="新莊">新莊</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- 月曆視圖 -->
+      <div id="calendarView" class="calendar-container">
+        <div class="calendar-header">
+          <div class="calendar-day-header">日</div>
+          <div class="calendar-day-header">一</div>
+          <div class="calendar-day-header">二</div>
+          <div class="calendar-day-header">三</div>
+          <div class="calendar-day-header">四</div>
+          <div class="calendar-day-header">五</div>
+          <div class="calendar-day-header">六</div>
+        </div>
+        <div class="calendar-body" id="calendarBody">
+          <!-- 動態載入 -->
+        </div>
+      </div>
+
+      <!-- 列表視圖 -->
+      <div id="listView" class="list-view-container" style="display: none;">
+        <div class="table-container">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th onclick="sortListView('date')" style="cursor: pointer;">日期 ↕</th>
+                <th onclick="sortListView('name')" style="cursor: pointer;">活動名稱 ↕</th>
+                <th>類型</th>
+                <th>排班狀態</th>
+                <th>人數</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="listViewBody">
+              <!-- 動態載入 -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 人員管理頁面 -->
+    <div id="page-users" class="page">
+      <div class="page-header">
+        <h1>人員管理</h1>
+        <div class="header-actions">
+          <!-- 頁籤切換 -->
+          <div class="view-toggle">
+            <button class="view-btn active" data-tab="users" onclick="switchUserTab('users')">👥 人員列表</button>
+            <button class="view-btn" data-tab="groups" onclick="switchUserTab('groups')">📋 分組管理</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 人員列表頁籤 -->
+      <div id="userListTab" class="user-tab active">
+        <div class="toolbar">
+          <input type="text" id="userSearch" class="form-input" placeholder="搜尋姓名或區域...">
+          <select id="userFilter" class="form-select">
+            <option value="">全部區域</option>
+            <option value="內湖">內湖</option>
+            <option value="三重">三重</option>
+            <option value="瑞芳">瑞芳</option>
+            <option value="松山">松山</option>
+            <option value="基隆">基隆</option>
+            <option value="新莊">新莊</option>
+          </select>
+          <button class="btn btn-primary" onclick="showAddUserModal()">
+            <span>➕</span> 新增人員
+          </button>
+        </div>
+
+        <div class="table-container">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>姓名</th>
+                <th>性別</th>
+                <th>區域</th>
+                <th>技能</th>
+                <th>狀態</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="userTableBody">
+              <!-- 動態載入 -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 分組管理頁籤 -->
+      <div id="groupListTab" class="user-tab" style="display: none;">
+        <div class="toolbar">
+          <select id="groupTypeFilter" class="form-select" onchange="filterGroups()">
+            <option value="">全部類型</option>
+            <option value="廚務">廚務組</option>
+            <option value="服務">服務組</option>
+            <option value="輪值">輪值組</option>
+          </select>
+          <button class="btn btn-primary" onclick="showAddGroupModal()">
+            <span>➕</span> 新增分組
+          </button>
+        </div>
+
+        <div class="groups-grid" id="groupsGrid">
+          <!-- 動態載入 -->
+        </div>
+      </div>
+    </div>
+
+    <!-- 排班作業頁面 -->
+    <div id="page-scheduling" class="page">
+      <div class="page-header">
+        <h1>排班作業</h1>
+        <div class="header-actions">
+          <select id="scheduleYear" class="form-select">
+            <option value="2025">2025年</option>
+            <option value="2026">2026年</option>
+          </select>
+          <select id="scheduleMonth" class="form-select">
+            <option value="1">1月</option>
+            <option value="2">2月</option>
+            <option value="3">3月</option>
+            <option value="4">4月</option>
+            <option value="5">5月</option>
+            <option value="6">6月</option>
+            <option value="7">7月</option>
+            <option value="8">8月</option>
+            <option value="9">9月</option>
+            <option value="10">10月</option>
+            <option value="11">11月</option>
+            <option value="12">12月</option>
+          </select>
+          <button class="btn btn-success" onclick="runScheduling()">
+            <span>🚀</span> 執行自動排班
+          </button>
+        </div>
+      </div>
+
+      <div class="scheduling-info">
+        <div class="info-card">
+          <h3>瀑布式排班演算法</h3>
+          <p>系統將依以下優先順序自動排班：</p>
+          <ol>
+            <li><strong>廚務</strong> - 最高優先，支援連續多日鎖定</li>
+            <li><strong>輪值</strong> - 區塊鎖定，會館輪值以3天為單位</li>
+            <li><strong>服務</strong> - 支援最低人數檢核</li>
+            <li><strong>禮節</strong> - 乾坤性別配對 + 資歷檢核</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2>排班結果</h2>
+        <div id="schedulingResults">
+          <p class="text-muted">請選擇年月後執行自動排班</p>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2>活動排班明細</h2>
+        <div class="table-container">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th>活動名稱</th>
+                <th>類型</th>
+                <th>需求人數</th>
+                <th>已排班</th>
+                <th>狀態</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="scheduleTableBody">
+              <!-- 動態載入 -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 換班市集頁面 -->
+    <div id="page-swap" class="page">
+      <div class="page-header">
+        <h1>換班市集</h1>
+        <div class="header-actions">
+          <select id="swapFilter" class="form-select">
+            <option value="all">全部</option>
+            <option value="pending">待審核</option>
+            <option value="available">可認領</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="swap-tabs">
+        <button class="tab-btn active" data-tab="marketplace">🏪 市集（可認領）</button>
+        <button class="tab-btn" data-tab="myRequests">📝 我的申請</button>
+        <button class="tab-btn" data-tab="pendingApproval">⏳ 待審核</button>
+      </div>
+
+      <div id="swapContent">
+        <!-- 動態載入 -->
+      </div>
+    </div>
+
+    <!-- 設定頁面 -->
+    <div id="page-settings" class="page">
+      <div class="page-header">
+        <h1>系統設定</h1>
+      </div>
+
+      <div class="settings-grid">
+        <div class="settings-card">
+          <h3>📱 LINE Notify 設定</h3>
+          <div class="form-group">
+            <label>LINE Notify Token</label>
+            <input type="password" id="lineToken" class="form-input" placeholder="請輸入 Token">
+            <button class="btn btn-primary" onclick="saveLineToken()">儲存</button>
+            <button class="btn btn-secondary" onclick="testLineNotify()">測試通知</button>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <h3>🎯 技能管理</h3>
+          <p class="text-muted" style="margin-bottom: 12px;">管理可選擇的技能選項</p>
+          <div id="skillsList" class="tags-container">
+            <!-- 動態載入 -->
+          </div>
+          <div style="margin-top: 12px; display: flex; gap: 8px;">
+            <input type="text" id="newSkillName" class="form-input" placeholder="輸入新技能名稱" style="flex: 1;">
+            <button class="btn btn-primary" onclick="addSkillOption()">新增</button>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <h3>🏛️ 班別/場所管理</h3>
+          <p class="text-muted" style="margin-bottom: 12px;">管理活動場所與匯入關鍵字</p>
+          <div id="venuesList">
+            <!-- 動態載入 -->
+          </div>
+          <button class="btn btn-primary" onclick="showAddVenueModal()" style="margin-top: 12px;">
+            <span>➕</span> 新增班別
+          </button>
+        </div>
+
+        <div class="settings-card">
+          <h3>🔄 系統初始化</h3>
+          <p>首次使用或需要重新初始化系統時使用</p>
+          <button class="btn btn-warning" onclick="initializeSystem()">初始化系統</button>
+        </div>
+
+        <div class="settings-card full-width">
+          <h3>📥 資料匯入</h3>
+          <p>從現有工作表匯入資料到排班系統（人員、群組、活動、排班）</p>
+          <div class="settings-actions">
+            <button class="btn btn-primary" onclick="showImportModal()">
+              <span>📥</span> 開啟匯入工具
+            </button>
+            <button class="btn btn-success" onclick="showFullImportDialog()">
+              <span>🚀</span> 全量匯入
+            </button>
+          </div>
+          <p class="text-muted" style="margin-top: 8px; font-size: 12px;">
+            全量匯入會依序匯入：廚務分組 → 服務分組 → 輪值人員 → 行事曆 → 輪廚 → 輪值 → 服務彙總 → 禮節辦道
+          </p>
+        </div>
+
+        <div class="settings-card">
+          <h3>🔀 活動合併</h3>
+          <p class="text-muted" style="margin-bottom: 12px;">合併同日期且同班別的重複活動</p>
+          <button class="btn btn-primary" onclick="showMergeEventsModal()">
+            <span>🔀</span> 開啟合併工具
+          </button>
+        </div>
+
+        <div class="settings-card">
+          <h3>🏷️ 活動分類</h3>
+          <p class="text-muted" style="margin-bottom: 12px;">將未分類的活動批次設定類型</p>
+          <button class="btn btn-primary" onclick="showClassifyTool()">
+            <span>🏷️</span> 開啟分類工具
+          </button>
+        </div>
+
+        <div class="settings-card">
+          <h3>🏛️ 無班別活動</h3>
+          <p class="text-muted" style="margin-bottom: 12px;">批次設定沒有班別的活動</p>
+          <button class="btn btn-primary" onclick="showNoVenueEventsModal()">
+            <span>🏛️</span> 開啟批次設定
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 匯入工具頁面 -->
+    <div id="page-import" class="page">
+      <div class="page-header">
+        <h1>📥 資料匯入工具</h1>
+        <div class="header-actions">
+          <button class="btn btn-secondary" onclick="navigateTo('settings')">
+            <span>←</span> 返回設定
+          </button>
+        </div>
+      </div>
+
+      <!-- 匯入步驟指示 -->
+      <div class="import-steps">
+        <div class="step active" data-step="1">
+          <div class="step-number">1</div>
+          <div class="step-label">選擇工作表</div>
+        </div>
+        <div class="step-connector"></div>
+        <div class="step" data-step="2">
+          <div class="step-number">2</div>
+          <div class="step-label">選擇範本</div>
+        </div>
+        <div class="step-connector"></div>
+        <div class="step" data-step="3">
+          <div class="step-number">3</div>
+          <div class="step-label">預覽確認</div>
+        </div>
+        <div class="step-connector"></div>
+        <div class="step" data-step="4">
+          <div class="step-number">4</div>
+          <div class="step-label">執行匯入</div>
+        </div>
+      </div>
+
+      <!-- 步驟 1: 選擇工作表 -->
+      <div id="import-step-1" class="import-step-content active">
+        <div class="section">
+          <h2>選擇要匯入的工作表</h2>
+          <p class="text-muted">請從下方列表選擇包含活動資料的工作表</p>
+
+          <div class="sheet-list" id="sheetList">
+            <div class="loading-inline">載入工作表列表中...</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 步驟 2: 選擇範本 -->
+      <div id="import-step-2" class="import-step-content">
+        <div class="section">
+          <h2>選擇匯入範本</h2>
+          <p class="text-muted">已選擇工作表：<strong id="selectedSheetName">-</strong></p>
+
+          <div class="template-info" id="sheetAnalysis">
+            <!-- 工作表分析結果 -->
+          </div>
+
+          <h3>可用的匯入範本</h3>
+          <div class="template-list" id="templateList">
+            <!-- 動態載入 -->
+          </div>
+
+          <!-- 年份輸入區塊 -->
+          <div id="yearInputContainer" class="import-options" style="display: none;">
+            <div class="form-group">
+              <label><strong>指定年份</strong></label>
+              <p class="text-muted" style="margin: 4px 0 8px;">此範本的來源資料沒有年份，請指定匯入的年份</p>
+              <input type="number" id="importYear" class="form-input" style="width: 120px;" min="2020" max="2100"
+                onchange="updateImportYear(this.value)">
+            </div>
+          </div>
+
+          <div class="step-actions">
+            <button class="btn btn-secondary" onclick="goToImportStep(1)">上一步</button>
+            <button class="btn btn-primary" onclick="goToImportStep(3)" id="btnToStep3" disabled>下一步</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 步驟 3: 預覽確認 -->
+      <div id="import-step-3" class="import-step-content">
+        <div class="section">
+          <h2>預覽匯入資料</h2>
+          <p class="text-muted">
+            工作表：<strong id="previewSheetName">-</strong> |
+            範本：<strong id="previewTemplateName">-</strong> |
+            目標：<strong id="previewTargetTable">-</strong>
+          </p>
+
+          <div class="preview-stats" id="previewStats">
+            <!-- 統計資訊 -->
+          </div>
+
+          <div id="previewContent">
+            <!-- 動態載入預覽內容 -->
+          </div>
+
+          <div class="import-options">
+            <label class="checkbox-label">
+              <input type="checkbox" id="skipDuplicates" checked>
+              跳過已存在的資料（依唯一鍵判斷）
+            </label>
+          </div>
+
+          <div class="step-actions">
+            <button class="btn btn-secondary" onclick="goToImportStep(2)">上一步</button>
+            <button class="btn btn-success" onclick="executeImportAction()">
+              <span>📥</span> 確認匯入
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 步驟 4: 匯入結果 -->
+      <div id="import-step-4" class="import-step-content">
+        <div class="section">
+          <h2>匯入完成</h2>
+
+          <div class="import-result" id="importResult">
+            <!-- 動態載入 -->
+          </div>
+
+          <div class="step-actions">
+            <button class="btn btn-primary" onclick="goToImportStep(1)">繼續匯入其他工作表</button>
+            <button class="btn btn-secondary" onclick="navigateTo('calendar')">前往行事曆查看</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 通用 Modal -->
+  <div id="modal" class="modal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 id="modalTitle">標題</h2>
+        <button class="modal-close" onclick="closeModal()">&times;</button>
+      </div>
+      <div class="modal-body" id="modalBody">
+        <!-- 動態內容 -->
+      </div>
+      <div class="modal-footer" id="modalFooter">
+        <!-- 動態按鈕 -->
+      </div>
+    </div>
+  </div>
+
+  <!-- 載入中遮罩 -->
+  <div id="loading" class="loading-overlay">
+    <div class="loading-spinner"></div>
+    <div class="loading-text">載入中...</div>
+  </div>
+
+  <!-- Toast 通知 -->
+  <div id="toast" class="toast"></div>
+
+  <?!= include('scripts'); ?>
+</body>
+
+</html>
